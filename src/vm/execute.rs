@@ -568,6 +568,7 @@ impl LuaState {
     /// - `LUAI_MAXCCALLS` (200): throw recoverable "stack overflow"
     /// - `LUAI_MAXCCALLS + LUAI_MAXCCALLS/8` (225): unrecoverable error
     ///   Calls between 201-224 are allowed as headroom for error handlers.
+    #[inline(always)]
     fn check_stack_overflow(&self) -> LuaResult<()> {
         if self.call_depth >= MAXCCALLS {
             let hard_limit = MAXCCALLS + (MAXCCALLS >> 3);
@@ -2144,9 +2145,16 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     // Generic for: call iterator function.
                     let cb = ra + 3;
                     // Set up: R(A+3) = R(A), R(A+4) = R(A+1), R(A+5) = R(A+2)
-                    state.stack_set(cb + 2, state.stack_get(ra + 2));
-                    state.stack_set(cb + 1, state.stack_get(ra + 1));
-                    state.stack_set(cb, state.stack_get(ra));
+                    state.ensure_stack_len(cb + 3);
+                    {
+                        let stack = &mut state.stack;
+                        let first = stack[ra];
+                        let second = stack[ra + 1];
+                        let third = stack[ra + 2];
+                        stack[cb] = first;
+                        stack[cb + 1] = second;
+                        stack[cb + 2] = third;
+                    }
                     state.top = cb + 3;
 
                     // Save pc before call.
@@ -2172,10 +2180,10 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
 
                     // Check: if R(A+3) is not nil, continue loop.
                     let result_base = ra + 3;
-                    let control = state.stack_get(result_base);
+                    let control = state.stack[result_base];
                     if !control.is_nil() {
                         // Save control variable: R(A+2) = R(A+3)
-                        state.stack_set(ra + 2, control);
+                        state.stack[ra + 2] = control;
                         // Jump back.
                         let jump_instr = Instruction::from_raw(proto.code[pc]);
                         pc = ((pc as i64) + i64::from(jump_instr.sbx())) as usize;

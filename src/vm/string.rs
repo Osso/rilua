@@ -98,8 +98,34 @@ impl PartialEq for LuaString {
     /// by `GcRef` identity (O(1)); this content comparison is a fallback
     /// for the interning lookup itself.
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.data == other.data
+        self.hash == other.hash && bytes_equal(&self.data, &other.data)
     }
+}
+
+/// Compares byte slices inline so short interned strings avoid the libc
+/// `memcmp` call overhead during hash-table probes.
+#[inline(always)]
+fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
+    let len = left.len();
+    if len != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index + 8 <= len {
+        let a = u64::from_ne_bytes(left[index..index + 8].try_into().unwrap());
+        let b = u64::from_ne_bytes(right[index..index + 8].try_into().unwrap());
+        if a != b {
+            return false;
+        }
+        index += 8;
+    }
+    while index < len {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 impl Eq for LuaString {}
@@ -268,8 +294,7 @@ impl StringTable {
             };
             if slot.hash == hash
                 && let Some(s) = arena.get(r)
-                && s.data.len() == data.len()
-                && *s.data == *data
+                && bytes_equal(&s.data, data)
             {
                 resurrect_if_dead(arena, r, current_white);
                 return r;
@@ -309,8 +334,7 @@ impl StringTable {
             };
             if slot.hash == hash
                 && let Some(s) = arena.get(r)
-                && s.data.len() == data.len()
-                && *s.data == *data
+                && bytes_equal(&s.data, &data)
             {
                 resurrect_if_dead(arena, r, current_white);
                 return r;
@@ -340,7 +364,9 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> Option<GcRef<LuaString>> {
-        let len = end.checked_sub(start)?;
+        if end < start {
+            return None;
+        }
         let hash = {
             let s = arena.get(source)?;
             lua_hash(&s.data[start..end])
@@ -350,14 +376,13 @@ impl StringTable {
             let mask = self.slots.len() - 1;
             let mut index = (hash as usize) & mask;
             loop {
-                let slot = self.slots[index];
+                let slot = &self.slots[index];
                 let Some(r) = slot.entry else {
                     break None;
                 };
                 if slot.hash == hash
                     && let Some(s) = arena.get(r)
-                    && s.data.len() == len
-                    && &*s.data == data
+                    && bytes_equal(&s.data, data)
                 {
                     break Some(r);
                 }
