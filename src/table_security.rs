@@ -438,22 +438,30 @@ fn checked_secret_bool(
 
 /// Evaluate truthiness without allowing a tainted caller to inspect a secret boolean.
 /// Other opaque secret values retain their previous userdata truthiness.
+#[inline]
 pub(crate) fn checked_truthiness(
     state: &LuaState,
     value: Val,
     op: &str,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<bool> {
+    if !matches!(value, Val::Userdata(_)) {
+        return Ok(value.is_truthy());
+    }
     Ok(checked_secret_bool(state, value, op, site)?.unwrap_or_else(|| value.is_truthy()))
 }
 
 /// Compare wrapped booleans and nil before userdata identity reveals a secret.
 /// `None` delegates other values to the existing raw/metamethod path.
+#[inline]
 pub(crate) fn checked_secret_equality(
     state: &LuaState,
     (left, left_site): (Val, Option<OperandSite<'_>>),
     (right, right_site): (Val, Option<OperandSite<'_>>),
 ) -> LuaResult<Option<bool>> {
+    if !matches!(left, Val::Userdata(_)) && !matches!(right, Val::Userdata(_)) {
+        return Ok(None);
+    }
     let left_bool = checked_secret_bool(state, left, COMPARE, left_site)?;
     let right_bool = checked_secret_bool(state, right, COMPARE, right_site)?;
     if left_bool.is_none() && right_bool.is_none() {
@@ -491,11 +499,15 @@ fn checked_secret_nil(
 /// Resolve a wrapped table only for ordinary Lua indexing. Fields returned
 /// by the table or its __index chain remain plain Lua values; this is not
 /// recursive secret propagation or a native-verified information-flow policy.
+#[inline]
 pub(crate) fn checked_secret_table_read(
     state: &LuaState,
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Val> {
+    if !matches!(value, Val::Userdata(_)) {
+        return Ok(value);
+    }
     if !matches!(secret_payload(state, value), Some(Val::Table(_))) {
         return Ok(value);
     }
@@ -505,11 +517,15 @@ pub(crate) fn checked_secret_table_read(
 /// Inspect only wrapped booleans and numbers before order comparisons.
 /// Lua still rejects ordering booleans; numeric payloads use ordinary Lua
 /// ordering only after the stack-wide secure-caller check.
+#[inline]
 pub(crate) fn checked_order_operand(
     state: &LuaState,
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Val> {
+    if !matches!(value, Val::Userdata(_)) {
+        return Ok(value);
+    }
     match secret_payload(state, value) {
         Some(Val::Bool(_) | Val::Num(_)) => unwrap_secret_operand(state, value, COMPARE, site),
         _ => Ok(value),

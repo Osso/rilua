@@ -149,6 +149,7 @@ impl Trace for LuaString {
 ///
 /// For strings <= 31 bytes, every character is hashed (step = 1).
 /// For longer strings, approximately 32 characters are sampled.
+#[inline]
 pub fn lua_hash(data: &[u8]) -> u32 {
     let len = data.len();
     let mut h = len as u32;
@@ -176,8 +177,28 @@ const MIN_STR_TAB_SIZE: usize = 32;
 /// table. Each bucket is a `Vec` of references whose hashes map to that
 /// bucket index. The table doubles when the count exceeds the number of
 /// buckets (100% load factor, matching PUC-Rio).
+#[derive(Clone, Copy)]
+struct StringSlot {
+    hash: u32,
+    entry: Option<GcRef<LuaString>>,
+}
+
+impl StringSlot {
+    const EMPTY: Self = Self {
+        hash: 0,
+        entry: None,
+    };
+}
+
+/// String interning table using open addressing with linear probing.
+///
+/// Each slot keeps the string's Lua hash next to its reference so probes
+/// only touch the contiguous slot array until a hash matches. The logical
+/// bucket count is half the physical slot count, keeping the load factor at
+/// or below 0.5 and preserving the existing growth and shrink thresholds.
 pub struct StringTable {
-    buckets: Vec<Vec<GcRef<LuaString>>>,
+    slots: Vec<StringSlot>,
+    bucket_count: usize,
     count: usize,
 }
 
@@ -198,10 +219,22 @@ fn resurrect_if_dead(arena: &mut Arena<LuaString>, r: GcRef<LuaString>, current_
 impl StringTable {
     /// Creates a new string table with `MINSTRTABSIZE` (32) buckets.
     pub fn new() -> Self {
+        let bucket_count = MIN_STR_TAB_SIZE;
         Self {
-            buckets: vec![Vec::new(); MIN_STR_TAB_SIZE],
+            slots: vec![StringSlot::EMPTY; bucket_count * 2],
+            bucket_count,
             count: 0,
         }
+    }
+
+    /// Inserts a live slot into `slots` at its hash probe position.
+    fn insert_slot(slots: &mut [StringSlot], slot: StringSlot) {
+        let mask = slots.len() - 1;
+        let mut index = (slot.hash as usize) & mask;
+        while slots[index].entry.is_some() {
+            index = (index + 1) & mask;
+        }
+        slots[index] = slot;
     }
 
     /// Interns a string: returns the existing `GcRef` if the same content
@@ -226,35 +259,33 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        let bucket_idx = (hash as usize) & (self.buckets.len() - 1);
-
-        // Search existing strings in this bucket.
-        // Check hash first, then length, then content (cheapest to most
-        // expensive comparison). PUC-Rio checks length then memcmp
-        // without an explicit hash check; both orders are correct since
-        // all entries in a bucket already share the same bucket index.
-        for &r in &self.buckets[bucket_idx] {
-            if let Some(s) = arena.get(r)
-                && s.hash == hash
+        let mask = self.slots.len() - 1;
+        let mut index = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[index];
+            let Some(r) = slot.entry else {
+                break;
+            };
+            if slot.hash == hash
+                && let Some(s) = arena.get(r)
                 && s.data.len() == data.len()
                 && *s.data == *data
             {
                 resurrect_if_dead(arena, r, current_white);
                 return r;
             }
+            index = (index + 1) & mask;
         }
 
-        // Not found: create a new interned string.
-        let s = LuaString::new(data, hash);
-        let r = arena.alloc(s, current_white);
-        self.buckets[bucket_idx].push(r);
+        let r = arena.alloc(LuaString::new(data, hash), current_white);
+        self.slots[index] = StringSlot {
+            hash,
+            entry: Some(r),
+        };
         self.count += 1;
-
-        // Resize if load factor exceeds 1.0.
-        if self.count > self.buckets.len() {
+        if self.count > self.bucket_count {
             self.grow(arena);
         }
-
         r
     }
 
@@ -269,28 +300,33 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        let bucket_idx = (hash as usize) & (self.buckets.len() - 1);
-
-        for &r in &self.buckets[bucket_idx] {
-            if let Some(s) = arena.get(r)
-                && s.hash == hash
+        let mask = self.slots.len() - 1;
+        let mut index = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[index];
+            let Some(r) = slot.entry else {
+                break;
+            };
+            if slot.hash == hash
+                && let Some(s) = arena.get(r)
                 && s.data.len() == data.len()
                 && *s.data == *data
             {
                 resurrect_if_dead(arena, r, current_white);
                 return r;
             }
+            index = (index + 1) & mask;
         }
 
-        let s = LuaString::from_vec(data, hash);
-        let r = arena.alloc(s, current_white);
-        self.buckets[bucket_idx].push(r);
+        let r = arena.alloc(LuaString::from_vec(data, hash), current_white);
+        self.slots[index] = StringSlot {
+            hash,
+            entry: Some(r),
+        };
         self.count += 1;
-
-        if self.count > self.buckets.len() {
+        if self.count > self.bucket_count {
             self.grow(arena);
         }
-
         r
     }
 
@@ -300,17 +336,17 @@ impl StringTable {
         self.count
     }
 
-    /// Returns the number of buckets.
+    /// Returns the number of logical buckets.
     #[inline]
     pub fn bucket_count(&self) -> usize {
-        self.buckets.len()
+        self.bucket_count
     }
 
     /// Ensures the table can accept `additional` new strings without
     /// repeated growth.
     pub fn reserve(&mut self, additional: usize, arena: &Arena<LuaString>) {
         let needed = self.count.saturating_add(additional);
-        if needed <= self.buckets.len() {
+        if needed <= self.bucket_count {
             return;
         }
         let new_size = needed
@@ -322,9 +358,8 @@ impl StringTable {
 
     /// Doubles the bucket count and rehashes all entries.
     fn grow(&mut self, arena: &Arena<LuaString>) {
-        let new_size = self.buckets.len().saturating_mul(2);
-        // Guard against overflow (matches PUC-Rio's MAX_INT/2 check).
-        if new_size <= self.buckets.len() {
+        let new_size = self.bucket_count.saturating_mul(2);
+        if new_size <= self.bucket_count {
             return;
         }
         self.rehash(new_size, arena);
@@ -335,8 +370,8 @@ impl StringTable {
     /// Called after GC sweep to reclaim bucket memory. Does not shrink
     /// below `MINSTRTABSIZE * 2` (64 buckets, matching PUC-Rio).
     pub fn maybe_shrink(&mut self, arena: &Arena<LuaString>) {
-        if self.count < self.buckets.len() / 4 && self.buckets.len() > MIN_STR_TAB_SIZE * 2 {
-            self.rehash(self.buckets.len() / 2, arena);
+        if self.count < self.bucket_count / 4 && self.bucket_count > MIN_STR_TAB_SIZE * 2 {
+            self.rehash(self.bucket_count / 2, arena);
         }
     }
 
@@ -345,13 +380,23 @@ impl StringTable {
     /// Called during GC sweep when a string is collected. Decrements the
     /// count. The caller is responsible for freeing the arena slot.
     pub fn remove(&mut self, r: GcRef<LuaString>, arena: &Arena<LuaString>) {
-        let Some(s) = arena.get(r) else {
+        if arena.get(r).is_none() {
             return;
-        };
-        let bucket_idx = (s.hash as usize) & (self.buckets.len() - 1);
-        let bucket = &mut self.buckets[bucket_idx];
-        if let Some(pos) = bucket.iter().position(|&entry| entry == r) {
-            bucket.swap_remove(pos);
+        }
+        let mut found = false;
+        let mut new_slots = vec![StringSlot::EMPTY; self.slots.len()];
+        for &slot in &self.slots {
+            let Some(entry) = slot.entry else {
+                continue;
+            };
+            if entry == r {
+                found = true;
+            } else {
+                Self::insert_slot(&mut new_slots, slot);
+            }
+        }
+        if found {
+            self.slots = new_slots;
             self.count -= 1;
         }
     }
@@ -364,36 +409,39 @@ impl StringTable {
     where
         F: Fn(GcRef<LuaString>) -> bool,
     {
-        let mut removed = 0usize;
-        for bucket in &mut self.buckets {
-            let before = bucket.len();
-            bucket.retain(|&r| predicate(r));
-            removed += before - bucket.len();
+        let mut new_slots = vec![StringSlot::EMPTY; self.slots.len()];
+        let mut count = 0usize;
+        for &slot in &self.slots {
+            let Some(entry) = slot.entry else {
+                continue;
+            };
+            if predicate(entry) {
+                Self::insert_slot(&mut new_slots, slot);
+                count += 1;
+            }
         }
-        self.count = self.count.saturating_sub(removed);
+        self.slots = new_slots;
+        self.count = count;
     }
 
     /// Removes intern table entries that reference dead (freed) strings.
-    ///
-    /// After the GC sweep frees dead strings from the arena, those GcRefs
-    /// become stale. This method removes them from the intern table so
-    /// future lookups won't find freed slots.
     pub fn sweep_dead(&mut self, arena: &Arena<LuaString>) {
         self.retain(|r| arena.get(r).is_some());
     }
 
     /// Rehashes all entries into a new bucket array of the given size.
     fn rehash(&mut self, new_size: usize, arena: &Arena<LuaString>) {
-        let mut new_buckets = vec![Vec::new(); new_size];
-        for bucket in &self.buckets {
-            for &r in bucket {
-                if let Some(s) = arena.get(r) {
-                    let new_idx = (s.hash as usize) & (new_size - 1);
-                    new_buckets[new_idx].push(r);
-                }
+        let mut new_slots = vec![StringSlot::EMPTY; new_size * 2];
+        for &slot in &self.slots {
+            let Some(r) = slot.entry else {
+                continue;
+            };
+            if arena.get(r).is_some() {
+                Self::insert_slot(&mut new_slots, slot);
             }
         }
-        self.buckets = new_buckets;
+        self.slots = new_slots;
+        self.bucket_count = new_size;
     }
 }
 

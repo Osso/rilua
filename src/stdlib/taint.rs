@@ -170,12 +170,12 @@ pub fn set_closure_taint(
     if state.gc.closures.get(closure).is_none() {
         return Err(runtime_error("closure has been collected"));
     }
-    if state
-        .closure_taint_cache
+    let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
+    if state.closure_taint_cache[slot]
         .as_ref()
         .is_some_and(|(cached, _)| *cached == closure)
     {
-        state.closure_taint_cache = None;
+        state.closure_taint_cache[slot] = None;
     }
     let table = get_or_create_closure_taint_table(state)?;
     let value = taint.map_or(Val::Nil, |name| {
@@ -192,17 +192,28 @@ pub fn set_closure_taint(
 }
 
 /// Read a live closure's stamp without creating registry state.
+#[inline]
 pub fn get_closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<String> {
     if state.gc.closures.get(closure).is_none() {
         return None;
     }
-    if let Some((cached, taint)) = &state.closure_taint_cache
+    closure_taint_loaded(state, closure)
+}
+
+/// Read a stamp for a closure already confirmed live by the caller.
+#[inline]
+pub(crate) fn closure_taint_loaded(
+    state: &mut LuaState,
+    closure: GcRef<Closure>,
+) -> Option<String> {
+    let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
+    if let Some((cached, taint)) = &state.closure_taint_cache[slot]
         && *cached == closure
     {
         return taint.clone();
     }
     let taint = lookup_closure_taint(state, closure);
-    state.closure_taint_cache = Some((closure, taint.clone()));
+    state.closure_taint_cache[slot] = Some((closure, taint.clone()));
     taint
 }
 

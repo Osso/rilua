@@ -771,11 +771,11 @@ pub struct LuaState {
     secret_access_contexts: Option<Box<secret_access::SecretAccessContexts>>,
     pub(crate) has_secret_contents_policy: bool,
 
-    /// Single-entry cache for the most recent closure taint lookup.
+    /// Direct-mapped cache of closure taint lookups.
     ///
     /// Invalidated by `set_closure_taint`; validated against the live closure
     /// arena so a collected closure cannot inherit another closure's stamp.
-    pub(crate) closure_taint_cache: Option<(GcRef<Closure>, Option<String>)>,
+    pub(crate) closure_taint_cache: [Option<(GcRef<Closure>, Option<String>)>; 8],
 
     /// Direct-mapped cache of string method lookups through `__index`.
     pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
@@ -875,7 +875,7 @@ impl LuaState {
             instruction_budgets: execution_watchdog::ExecutionWatchdogs::default(),
             secret_access_contexts: None,
             has_secret_contents_policy: false,
-            closure_taint_cache: None,
+            closure_taint_cache: std::array::from_fn(|_| None),
             string_method_cache: [None; 8],
             app_data: None,
         }
@@ -977,6 +977,7 @@ impl LuaState {
     }
 
     /// Pushes a value onto the stack at `top` and increments `top`.
+    #[inline]
     pub fn push(&mut self, val: Val) {
         if self.top >= self.stack.len() {
             self.stack.resize(self.top + 1, Val::Nil);

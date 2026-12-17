@@ -700,7 +700,7 @@ impl LuaState {
             return Ok(false);
         };
         let func = rust_closure.func;
-        let closure_taint = crate::stdlib::taint::closure_taint(self, closure_ref);
+        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
         self.ensure_stack_len(self.top + LUA_MINSTACK);
         let ci_top = self.top + LUA_MINSTACK;
         let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
@@ -969,6 +969,7 @@ impl LuaState {
         Ok(wanted != LUA_MULTRET)
     }
 
+    #[inline]
     fn finish_rust_call_fast(&mut self, first_result: usize, wanted: i32) {
         let ci_func = self.call_stack[self.ci].func;
         self.pop_ci();
@@ -976,7 +977,39 @@ impl LuaState {
         self.place_results(ci_func, first_result, wanted);
     }
 
+    #[inline]
     fn place_results(&mut self, ci_func: usize, first_result: usize, wanted: i32) {
+        if wanted == 1 {
+            let result = if first_result < self.top {
+                self.stack[first_result]
+            } else {
+                Val::Nil
+            };
+            self.stack[ci_func] = result;
+            self.top = ci_func + 1;
+            return;
+        }
+        if wanted == 2 {
+            self.ensure_stack_len(ci_func + 2);
+            let available = self.top.saturating_sub(first_result);
+            self.stack[ci_func] = if available > 0 {
+                self.stack[first_result]
+            } else {
+                Val::Nil
+            };
+            self.stack[ci_func + 1] = if available > 1 {
+                self.stack[first_result + 1]
+            } else {
+                Val::Nil
+            };
+            self.top = ci_func + 2;
+            return;
+        }
+        self.place_results_slow(ci_func, first_result, wanted);
+    }
+
+    #[cold]
+    fn place_results_slow(&mut self, ci_func: usize, first_result: usize, wanted: i32) {
         if wanted == LUA_MULTRET {
             let count = self.top.saturating_sub(first_result);
             if count > 0 && first_result != ci_func {
@@ -985,14 +1018,6 @@ impl LuaState {
             self.top = ci_func + count;
         } else if wanted == 0 {
             self.top = ci_func;
-        } else if wanted == 1 {
-            let result = if first_result < self.top {
-                self.stack[first_result]
-            } else {
-                Val::Nil
-            };
-            self.stack[ci_func] = result;
-            self.top = ci_func + 1;
         } else {
             let wanted = wanted as usize;
             let available = self.top.saturating_sub(first_result).min(wanted);
