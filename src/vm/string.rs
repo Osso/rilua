@@ -226,10 +226,11 @@ pub struct StringTable {
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
-    short_cache: Vec<ShortCacheSlot>,
+    short_cache: Vec<ShortCacheSet>,
 }
 
-const SHORT_CACHE_SLOTS: usize = 16384;
+const SHORT_CACHE_SETS: usize = 8192;
+const SHORT_CACHE_BITS: u32 = 13;
 const SHORT_CACHE_MAX: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -246,6 +247,19 @@ impl ShortCacheSlot {
         len: 0,
         bytes: [0; SHORT_CACHE_MAX],
         value: None,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct ShortCacheSet {
+    slots: [ShortCacheSlot; 2],
+    turn: u8,
+}
+
+impl ShortCacheSet {
+    const EMPTY: Self = Self {
+        slots: [ShortCacheSlot::EMPTY; 2],
+        turn: 0,
     };
 }
 
@@ -276,19 +290,28 @@ impl StringTable {
     }
 
     #[inline]
+    fn short_cache_set(hash: u32) -> usize {
+        (hash.wrapping_mul(0x9E37_79B1) >> (32 - SHORT_CACHE_BITS)) as usize
+    }
+
+    #[inline]
     fn find_short_cache(&self, hash: u32, data: &[u8]) -> Option<GcRef<LuaString>> {
         if data.len() > SHORT_CACHE_MAX || self.short_cache.is_empty() {
             return None;
         }
-        let slot = &self.short_cache[(hash as usize) & (SHORT_CACHE_SLOTS - 1)];
-        let r = slot.value?;
-        if slot.hash != hash
-            || slot.len as usize != data.len()
-            || !bytes_equal(&slot.bytes[..data.len()], data)
-        {
-            return None;
+        let set = &self.short_cache[Self::short_cache_set(hash)];
+        for slot in &set.slots {
+            let Some(r) = slot.value else {
+                continue;
+            };
+            if slot.hash == hash
+                && slot.len as usize == data.len()
+                && bytes_equal(&slot.bytes[..data.len()], data)
+            {
+                return Some(r);
+            }
         }
-        Some(r)
+        None
     }
 
     #[inline]
@@ -297,9 +320,19 @@ impl StringTable {
             return;
         }
         if self.short_cache.is_empty() {
-            self.short_cache = vec![ShortCacheSlot::EMPTY; SHORT_CACHE_SLOTS];
+            self.short_cache = vec![ShortCacheSet::EMPTY; SHORT_CACHE_SETS];
         }
-        let slot = &mut self.short_cache[(hash as usize) & (SHORT_CACHE_SLOTS - 1)];
+        let set = &mut self.short_cache[Self::short_cache_set(hash)];
+        let slot_index = if set.slots[0].value.is_none() {
+            0
+        } else if set.slots[1].value.is_none() {
+            1
+        } else {
+            let index = usize::from(set.turn & 1);
+            set.turn ^= 1;
+            index
+        };
+        let slot = &mut set.slots[slot_index];
         slot.hash = hash;
         slot.len = data.len() as u32;
         slot.bytes[..data.len()].copy_from_slice(data);
@@ -469,7 +502,7 @@ impl StringTable {
             let mask = self.slots.len() - 1;
             let mut index = (hash as usize) & mask;
             loop {
-                let slot = &self.slots[index];
+                let slot = self.slots[index];
                 let Some(r) = slot.entry else {
                     break (None, index);
                 };
@@ -477,6 +510,7 @@ impl StringTable {
                     && let Some(s) = arena.get(r)
                     && bytes_equal(&s.data, data)
                 {
+                    self.store_short_cache(hash, data, r);
                     break (Some(r), index);
                 }
                 index = (index + 1) & mask;
@@ -484,7 +518,6 @@ impl StringTable {
         };
         if let Some(r) = found {
             resurrect_if_dead(arena, r, current_white);
-            self.store_short_cache_arena(hash, arena, r);
             return Some(r);
         }
         let bytes = {

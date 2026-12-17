@@ -170,6 +170,11 @@ pub fn set_closure_taint(
     if state.gc.closures.get(closure).is_none() {
         return Err(runtime_error("closure has been collected"));
     }
+    if taint.is_some()
+        && let Some(crate::vm::closure::Closure::Rust(rust)) = state.gc.closures.get_mut(closure)
+    {
+        rust.leaf = false;
+    }
     let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
     if state.closure_taint_cache[slot]
         .as_ref()

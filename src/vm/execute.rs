@@ -235,6 +235,7 @@ fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_re
     }
 }
 
+#[inline(always)]
 fn cached_value_alive(state: &LuaState, value: Val) -> bool {
     match value {
         Val::Str(r) => state.gc.string_arena.get(r).is_some(),
@@ -702,10 +703,10 @@ impl LuaState {
             Some(Closure::Rust(rust_closure)) => (rust_closure.func, rust_closure.leaf),
             _ => return Ok(false),
         };
-        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
-        if leaf && closure_taint.is_none() && self.allows_leaf_call() {
+        if leaf && self.allows_leaf_call() {
             return self.call_leaf_rust(func_idx, func, num_results);
         }
+        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
         self.call_framed_rust(func_idx, func, num_results, closure_taint)
     }
 
