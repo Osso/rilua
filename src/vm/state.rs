@@ -986,6 +986,12 @@ impl LuaState {
         self.app_data.as_mut()?.downcast_mut::<T>()
     }
 
+    /// Returns mutable application data and mutable GC state together.
+    pub fn app_data_mut_split<T: 'static>(&mut self) -> Option<(&mut T, &mut Gc)> {
+        let app = self.app_data.as_mut()?.downcast_mut::<T>()?;
+        Some((app, &mut self.gc))
+    }
+
     // ----- Stack operations -----
 
     /// Returns the value at the given absolute stack index.
