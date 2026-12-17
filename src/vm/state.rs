@@ -640,6 +640,18 @@ impl Trace for LuaThread {
 // LuaState
 // ---------------------------------------------------------------------------
 
+/// Cached result of a table lookup through the string type metatable's
+/// `__index` table. Validated by the metatable/index-table content revisions.
+#[derive(Clone, Copy)]
+pub(crate) struct StringMethodCacheEntry {
+    pub key: GcRef<LuaString>,
+    pub metatable: GcRef<Table>,
+    pub metatable_version: u32,
+    pub index_table: GcRef<Table>,
+    pub index_version: u32,
+    pub value: Val,
+}
+
 /// The main VM state.
 ///
 /// Holds the value stack, call stack, GC heap, global table, registry,
@@ -759,6 +771,15 @@ pub struct LuaState {
     secret_access_contexts: Option<Box<secret_access::SecretAccessContexts>>,
     pub(crate) has_secret_contents_policy: bool,
 
+    /// Single-entry cache for the most recent closure taint lookup.
+    ///
+    /// Invalidated by `set_closure_taint`; validated against the live closure
+    /// arena so a collected closure cannot inherit another closure's stamp.
+    pub(crate) closure_taint_cache: Option<(GcRef<Closure>, Option<String>)>,
+
+    /// Direct-mapped cache of string method lookups through `__index`.
+    pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
+
     /// Application-specific data, type-erased.
     ///
     /// Allows the host to store arbitrary state accessible from Rust functions
@@ -854,6 +875,8 @@ impl LuaState {
             instruction_budgets: execution_watchdog::ExecutionWatchdogs::default(),
             secret_access_contexts: None,
             has_secret_contents_policy: false,
+            closure_taint_cache: None,
+            string_method_cache: [None; 8],
             app_data: None,
         }
     }

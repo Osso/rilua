@@ -431,6 +431,14 @@ pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<T
     if !state.taint_mode || state.call_stack[state.ci].taint.is_some() {
         return;
     }
+    {
+        let Some(table) = state.gc.tables.get(table_ref) else {
+            return;
+        };
+        if !table.has_slot_taint() {
+            return;
+        }
+    }
 
     let resolved = match key {
         Val::Str(r) => state
@@ -597,23 +605,44 @@ fn handle_table_gettable(
     resolved_key: ResolvedGetKey,
     result_reg: usize,
 ) -> LuaResult<GettableStep> {
-    crate::table_security::check_table_access(state, table_ref, Some(key), TableAccess::Index)?;
-    let table = state
-        .gc
-        .tables
-        .get(table_ref)
-        .ok_or_else(|| runtime_error_simple("invalid table reference"))?;
-    let result = gettable_fast_result(table, resolved_key, &state.gc.string_arena);
+    let (result, has_taint, has_metatable) = {
+        let table = state
+            .gc
+            .tables
+            .get(table_ref)
+            .ok_or_else(|| runtime_error_simple("invalid table reference"))?;
+        if table.security_flags() != 0 {
+            crate::table_security::check_table_access(
+                state,
+                table_ref,
+                Some(key),
+                TableAccess::Index,
+            )?;
+        }
+        let result = gettable_fast_result(table, resolved_key, &state.gc.string_arena);
+        (result, table.has_slot_taint(), table.metatable().is_some())
+    };
 
     if !result.is_nil() {
-        propagate_slot_read_taint(state, table_ref, key);
+        if has_taint {
+            propagate_slot_read_taint(state, table_ref, key);
+        }
         state.stack_set(result_reg, result);
         return Ok(GettableStep::Done);
     }
 
-    let tm = table
-        .metatable()
-        .and_then(|mt_ref| get_tm_for_table(&state.gc, mt_ref, TMS::Index));
+    let tm = if has_metatable {
+        let table = state
+            .gc
+            .tables
+            .get(table_ref)
+            .ok_or_else(|| runtime_error_simple("invalid table reference"))?;
+        table
+            .metatable()
+            .and_then(|mt_ref| get_tm_for_table(&state.gc, mt_ref, TMS::Index))
+    } else {
+        None
+    };
     match tm {
         None => {
             state.stack_set(result_reg, Val::Nil);

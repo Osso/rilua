@@ -179,6 +179,8 @@ pub struct Table {
     pub(crate) security_flags: u8,
     /// Shallow write protection; unlike GC Frozen, does not pin or skip tracing.
     read_only: bool,
+    /// Monotonic content revision used by VM lookup caches.
+    version: u32,
 }
 
 /// Key type for the per-slot taint map.
@@ -205,6 +207,7 @@ impl Table {
             slot_taint: None,
             security_flags: 0,
             read_only: false,
+            version: 0,
         }
     }
 
@@ -227,6 +230,7 @@ impl Table {
                 slot_taint: None,
                 security_flags: 0,
                 read_only: false,
+                version: 0,
             }
         } else {
             let log2 = ceil_log2(hash_size);
@@ -243,8 +247,21 @@ impl Table {
                 slot_taint: None,
                 security_flags: 0,
                 read_only: false,
+                version: 0,
             }
         }
+    }
+
+    /// Returns the table's access-policy flags.
+    #[inline]
+    pub fn security_flags(&self) -> u8 {
+        self.security_flags
+    }
+
+    /// Returns the table's content revision.
+    #[inline]
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     /// Protects this table's entries without affecting descendants or GC lifetime.
@@ -305,6 +322,12 @@ impl Table {
     }
 
     /// Get the taint tag for a string key, if any.
+    /// Returns whether any key in this table carries taint metadata.
+    #[inline]
+    pub fn has_slot_taint(&self) -> bool {
+        self.slot_taint.as_ref().is_some_and(|map| !map.is_empty())
+    }
+
     pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&str> {
         self.slot_taint
             .as_ref()?
@@ -409,6 +432,7 @@ impl Table {
             "set_array_slot requires allocated array storage",
         );
         self.array[idx] = value;
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Returns the number of hash nodes (including free slots).
@@ -481,6 +505,7 @@ impl Table {
     pub fn nil_array_entry(&mut self, idx: usize) {
         if idx < self.array.len() {
             self.array[idx] = Val::Nil;
+            self.version = self.version.wrapping_add(1);
         }
     }
 
@@ -497,6 +522,7 @@ impl Table {
                 // that next() can still find the entry position during
                 // iteration. Our next() skips entries with nil values.
                 self.nodes[idx].value = Val::Nil;
+                self.version = self.version.wrapping_add(1);
             }
         }
     }
@@ -852,6 +878,7 @@ impl Table {
         }
 
         self.array.swap(left_idx as usize, right_idx as usize);
+        self.version = self.version.wrapping_add(1);
         true
     }
 
@@ -1163,6 +1190,7 @@ impl Table {
         strings: &Arena<LuaString>,
         allow_rehash: bool,
     ) -> LuaResult<usize> {
+        self.version = self.version.wrapping_add(1);
         // Validate key.
         match key {
             Val::Nil => return Err(runtime_error("table index is nil")),

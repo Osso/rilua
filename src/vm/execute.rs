@@ -28,7 +28,7 @@ use super::proto::ProtoRef;
 use super::proto::{Proto, VARARG_ISVARARG, VARARG_NEEDSARG};
 use super::state::{
     Gc, GettableOrigin, HookEvent, LUA_MINSTACK, LuaState, MASK_CALL, MASK_COUNT, MASK_LINE,
-    MASK_RET, MAXCALLS, MAXCCALLS,
+    MASK_RET, MAXCALLS, MAXCCALLS, StringMethodCacheEntry,
 };
 use super::string::LuaString;
 use super::table::Table;
@@ -194,24 +194,32 @@ fn try_plain_table_get_ref(
     key: Val,
     result_reg: usize,
 ) -> bool {
-    if crate::table_security::check_table_access(state, table_ref, Some(key), TableAccess::Index)
+    let Some(table) = state.gc.tables.get(table_ref) else {
+        return false;
+    };
+    if table.security_flags() != 0
+        && crate::table_security::check_table_access(
+            state,
+            table_ref,
+            Some(key),
+            TableAccess::Index,
+        )
         .is_err()
     {
         return false;
     }
     let resolved_key = resolve_plain_table_key(key, &state.gc);
-    let Some(table) = state.gc.tables.get(table_ref) else {
-        return false;
-    };
     let result = match resolved_key {
         PlainTableKey::Str { key, hash } => table.get_str_hashed(key, hash),
         PlainTableKey::Int(integer_key) => table.get_int(integer_key),
         PlainTableKey::Other(raw_key) => table.get(raw_key, &state.gc.string_arena),
     };
-    if result.is_nil() && table.metatable().is_some() {
+    let has_taint = table.has_slot_taint();
+    let has_metatable = table.metatable().is_some();
+    if result.is_nil() && has_metatable {
         return false;
     }
-    if !result.is_nil() {
+    if !result.is_nil() && has_taint {
         propagate_slot_read_taint(state, table_ref, key);
     }
     state.stack_set(result_reg, result);
@@ -220,10 +228,102 @@ fn try_plain_table_get_ref(
 
 #[inline]
 fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_reg: usize) -> bool {
-    let Val::Table(table_ref) = table_val else {
+    match table_val {
+        Val::Table(table_ref) => try_plain_table_get_ref(state, table_ref, key, result_reg),
+        Val::Str(_) => try_string_method_get(state, key, result_reg),
+        _ => false,
+    }
+}
+
+fn cached_value_alive(state: &LuaState, value: Val) -> bool {
+    match value {
+        Val::Str(r) => state.gc.string_arena.get(r).is_some(),
+        Val::Table(r) => state.gc.tables.get(r).is_some(),
+        Val::Function(r) => state.gc.closures.get(r).is_some(),
+        _ => true,
+    }
+}
+
+fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> bool {
+    let Val::Str(key_ref) = key else {
         return false;
     };
-    try_plain_table_get_ref(state, table_ref, key, result_reg)
+    let Some(mt) = state.gc.type_metatables[3] else {
+        return false;
+    };
+    let slot = (key_ref.index() as usize) & 7;
+    if let Some(entry) = state.string_method_cache[slot]
+        && entry.key == key_ref
+        && entry.metatable == mt
+    {
+        let mt_version = state.gc.tables.get(mt).map(Table::version);
+        let index_info = state
+            .gc
+            .tables
+            .get(entry.index_table)
+            .map(|t| (t.version(), t.security_flags(), t.has_slot_taint()));
+        if mt_version == Some(entry.metatable_version)
+            && let Some((version, flags, has_taint)) = index_info
+            && version == entry.index_version
+            && flags == 0
+            && cached_value_alive(state, entry.value)
+            && !crate::table_security::table_wraps_contents(state, entry.index_table)
+        {
+            if has_taint {
+                propagate_slot_read_taint(state, entry.index_table, key);
+            }
+            state.stack_set(result_reg, entry.value);
+            return true;
+        }
+    }
+    let Some(index_key) = state.gc.tm_names[TMS::Index as usize] else {
+        return false;
+    };
+    let Some(mt_table) = state.gc.tables.get(mt) else {
+        return false;
+    };
+    let metatable_version = mt_table.version();
+    let Val::Table(index_table) = mt_table.get_str(index_key, &state.gc.string_arena) else {
+        return false;
+    };
+    let Some((index_version, flags, has_taint)) = state
+        .gc
+        .tables
+        .get(index_table)
+        .map(|t| (t.version(), t.security_flags(), t.has_slot_taint()))
+    else {
+        return false;
+    };
+    if flags != 0 || crate::table_security::table_wraps_contents(state, index_table) {
+        return false;
+    }
+    let Some(hash) = state.gc.string_arena.get(key_ref).map(LuaString::hash) else {
+        return false;
+    };
+    let Some(value) = state
+        .gc
+        .tables
+        .get(index_table)
+        .map(|t| t.get_str_hashed(key_ref, hash))
+    else {
+        return false;
+    };
+    if value.is_nil() {
+        return false;
+    }
+    if has_taint {
+        propagate_slot_read_taint(state, index_table, key);
+    }
+    state.string_method_cache[slot] = Some(StringMethodCacheEntry {
+        key: key_ref,
+        metatable: mt,
+        metatable_version,
+        index_table,
+        index_version,
+        value,
+    });
+    state.stack_set(result_reg, value);
+    true
 }
 
 fn lookup_slot_shadow_table(
@@ -582,6 +682,41 @@ impl LuaState {
         result
     }
 
+    /// Fast Rust-function call path for ordinary CALL and generic-for
+    /// iterators when no debug hooks are active and the call depth fits
+    /// the normal CI budget. Returns `Ok(false)` when the generic path
+    /// must handle the call.
+    fn try_fast_rust_call(&mut self, func_idx: usize, num_results: i32) -> LuaResult<bool> {
+        if self.ci_overflow
+            || self.ci + 1 >= MAXCALLS
+            || self.hook.hook_mask & (MASK_CALL | MASK_RET) != 0
+        {
+            return Ok(false);
+        }
+        let Val::Function(closure_ref) = self.stack_get(func_idx) else {
+            return Ok(false);
+        };
+        let Some(Closure::Rust(rust_closure)) = self.gc.closures.get(closure_ref) else {
+            return Ok(false);
+        };
+        let func = rust_closure.func;
+        let closure_taint = crate::stdlib::taint::closure_taint(self, closure_ref);
+        self.ensure_stack_len(self.top + LUA_MINSTACK);
+        let ci_top = self.top + LUA_MINSTACK;
+        let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
+        ci.taint = closure_taint;
+        self.push_ci(ci);
+        self.base = func_idx + 1;
+        let n_results = func(self)?;
+        let first_result = self.top - n_results as usize;
+        if self.hook.hook_mask & MASK_RET == 0 {
+            self.finish_rust_call_fast(first_result, num_results);
+        } else {
+            self.poscall(first_result)?;
+        }
+        Ok(true)
+    }
+
     /// Sets up a call frame for the function at `func_idx`.
     ///
     /// For Lua functions: pushes a new CallInfo and returns `CallResult::Lua`.
@@ -780,7 +915,11 @@ impl LuaState {
 
                 // Move results into place.
                 let first_result = self.top - n_results as usize;
-                self.poscall(first_result)?;
+                if self.hook.hook_mask & MASK_RET == 0 {
+                    self.finish_rust_call_fast(first_result, num_results);
+                } else {
+                    self.poscall(first_result)?;
+                }
 
                 Ok(CallResult::Rust)
             }
@@ -819,7 +958,25 @@ impl LuaState {
         // Restore caller's base.
         self.base = self.call_stack[self.ci].base;
 
-        // Move results to where the function was.
+        self.place_results(ci_func, first_result, wanted);
+
+        // Return true if the caller requested fixed results (not MULTRET).
+        // Matches PUC-Rio: `return (L->nresults - LUA_MULTRET)` which is
+        // non-zero when nresults != LUA_MULTRET. The caller uses this to
+        // decide whether to reset top to the frame's max (fixed results)
+        // or leave it as-is (MULTRET, so the next operation can read the
+        // actual result count from top).
+        Ok(wanted != LUA_MULTRET)
+    }
+
+    fn finish_rust_call_fast(&mut self, first_result: usize, wanted: i32) {
+        let ci_func = self.call_stack[self.ci].func;
+        self.pop_ci();
+        self.base = self.call_stack[self.ci].base;
+        self.place_results(ci_func, first_result, wanted);
+    }
+
+    fn place_results(&mut self, ci_func: usize, first_result: usize, wanted: i32) {
         if wanted == LUA_MULTRET {
             let count = self.top.saturating_sub(first_result);
             if count > 0 && first_result != ci_func {
@@ -850,14 +1007,6 @@ impl LuaState {
             }
             self.top = new_top;
         }
-
-        // Return true if the caller requested fixed results (not MULTRET).
-        // Matches PUC-Rio: `return (L->nresults - LUA_MULTRET)` which is
-        // non-zero when nresults != LUA_MULTRET. The caller uses this to
-        // decide whether to reset top to the frame's max (fixed results)
-        // or leave it as-is (MULTRET, so the next operation can read the
-        // actual result count from top).
-        Ok(wanted != LUA_MULTRET)
     }
 
     /// Adjusts the stack for a vararg function call.
@@ -1911,6 +2060,9 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     state.call_depth += 1;
                     let tfor_result = (|| {
                         state.check_stack_overflow()?;
+                        if state.try_fast_rust_call(cb, c)? {
+                            return Ok(());
+                        }
                         match state.precall(cb, c)? {
                             CallResult::Lua => execute(state),
                             CallResult::Rust => Ok(()),
@@ -1950,6 +2102,12 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     // Save our pc before the call.
                     state.call_stack[state.ci].saved_pc = pc;
 
+                    if state.try_fast_rust_call(ra, num_results)? {
+                        if c != 0 {
+                            state.top = state.call_stack[state.ci].top;
+                        }
+                        break;
+                    }
                     match state.precall(ra, num_results)? {
                         CallResult::Lua => {
                             // Lua-to-Lua call: no recursive execute(), no
