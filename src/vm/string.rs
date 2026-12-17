@@ -246,7 +246,6 @@ impl StringSlot {
 /// bucket count is half the physical slot count, keeping the load factor at
 /// or below 0.5 and preserving the existing growth and shrink thresholds.
 pub struct StringTable {
-    short_cache_white: Option<Color>,
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
@@ -310,7 +309,6 @@ impl StringTable {
             bucket_count,
             count: 0,
             short_cache: Vec::new(),
-            short_cache_white: None,
         }
     }
 
@@ -388,20 +386,15 @@ impl StringTable {
         slots[index] = slot;
     }
 
-    /// Drops all short-intern cache entries when the collector flips white.
+    /// Marks cached short strings as GC roots during the mark phase.
     #[inline]
-    pub fn clear_short_cache(&mut self) {
-        for set in &mut self.short_cache {
-            *set = ShortCacheSet::EMPTY;
-        }
-        self.short_cache_white = None;
-    }
-
-    #[inline]
-    fn sync_short_cache(&mut self, current_white: Color) {
-        if self.short_cache_white != Some(current_white) {
-            self.clear_short_cache();
-            self.short_cache_white = Some(current_white);
+    pub fn mark_short_cache(&self, arena: &mut Arena<LuaString>) {
+        for set in &self.short_cache {
+            for slot in &set.slots {
+                if let Some(r) = slot.value {
+                    arena.mark_white_unfrozen(r, Color::Black);
+                }
+            }
         }
     }
 
@@ -427,7 +420,6 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        self.sync_short_cache(current_white);
         if let Some(r) = self.find_short_cache(hash, data) {
             return r;
         }
@@ -473,7 +465,6 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        self.sync_short_cache(current_white);
         if let Some(r) = self.find_short_cache(hash, &data) {
             return r;
         }
@@ -521,7 +512,6 @@ impl StringTable {
         if end < start {
             return None;
         }
-        self.sync_short_cache(current_white);
         let (hash, cached) = {
             let s = arena.get(source)?;
             let data = &s.data()[start..end];
@@ -910,39 +900,57 @@ mod tests {
 
     #[test]
     fn reinterning_a_dead_string_survives_the_string_sweep() {
-        // Allocated under White0, then the atomic phase flips current white
-        // to White1: the unreached string now carries the dead (other) white.
+        // Long strings skip the short cache, so re-interning reaches the
+        // main table entry carrying the dead white after the atomic flip.
         let mut arena = Arena::new();
         let mut table = StringTable::new();
-        let hash = lua_hash(b"reused");
-        let dead = table.intern_hashed(b"reused", hash, &mut arena, Color::White0);
+        let content = b"reused-string-longer-than-short-cache-limit";
+        let hash = lua_hash(content);
+        let dead = table.intern_hashed(content, hash, &mut arena, Color::White0);
 
-        let revived = table.intern_hashed(b"reused", hash, &mut arena, Color::White1);
+        let revived = table.intern_hashed(content, hash, &mut arena, Color::White1);
         assert_eq!(revived, dead);
         assert_eq!(arena.color(revived), Some(Color::White1));
 
         let (freed, _, done) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
         assert!(done);
         assert_eq!(freed, 0, "a re-interned string must not be swept");
-        assert_eq!(
-            arena.get(revived).expect("string survives").data(),
-            b"reused"
-        );
+        assert_eq!(arena.get(revived).expect("string survives").data(), content);
     }
 
     #[test]
     fn reinterning_owned_bytes_revives_a_dead_string() {
         let mut arena = Arena::new();
         let mut table = StringTable::new();
-        let hash = lua_hash(b"owned");
-        let dead = table.intern_hashed_owned(b"owned".to_vec(), hash, &mut arena, Color::White0);
+        let content = b"owned-bytes-longer-than-short-cache-limit".to_vec();
+        let hash = lua_hash(&content);
+        let dead = table.intern_hashed_owned(content.clone(), hash, &mut arena, Color::White0);
 
-        let revived = table.intern_hashed_owned(b"owned".to_vec(), hash, &mut arena, Color::White1);
+        let revived = table.intern_hashed_owned(content, hash, &mut arena, Color::White1);
         assert_eq!(revived, dead);
 
         let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
         assert_eq!(freed, 0);
         assert!(arena.get(revived).is_some());
+    }
+
+    #[test]
+    fn short_cache_roots_survive_the_string_sweep() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let hash = lua_hash(b"reused");
+        let cached = table.intern_hashed(b"reused", hash, &mut arena, Color::White0);
+
+        table.mark_short_cache(&mut arena);
+        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
+        assert_eq!(freed, 0);
+        let rehitted = table.intern_hashed(b"reused", hash, &mut arena, Color::White1);
+        assert_eq!(rehitted, cached);
+        assert_eq!(arena.color(rehitted), Some(Color::White1));
+        assert_eq!(
+            arena.get(rehitted).expect("rooted string survives").data(),
+            b"reused"
+        );
     }
 
     #[test]
