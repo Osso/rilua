@@ -805,6 +805,9 @@ pub struct LuaState {
     /// True while a leaf-eligible Rust function runs without a CallInfo frame.
     pub(crate) leaf_call: bool,
 
+    /// Stack slot where the active leaf function writes its first result.
+    pub(crate) leaf_result_base: usize,
+
     /// Application-specific data, type-erased.
     ///
     /// Allows the host to store arbitrary state accessible from Rust functions
@@ -903,6 +906,7 @@ impl LuaState {
             closure_taint_cache: std::array::from_fn(|_| None),
             string_method_cache: [None; 8],
             leaf_call: false,
+            leaf_result_base: 0,
             app_data: None,
         }
     }
@@ -923,10 +927,10 @@ impl LuaState {
         self.leaf_call
     }
 
-    /// Writes a leaf call result at `base - 1 + offset`.
+    /// Writes a leaf call result at `leaf_result_base + offset`.
     #[inline(always)]
     pub fn leaf_result(&mut self, offset: usize, value: Val) {
-        let index = self.base - 1 + offset;
+        let index = self.leaf_result_base + offset;
         if index >= self.stack.len() {
             self.stack.resize(index + 1, Val::Nil);
         }

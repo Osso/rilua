@@ -720,6 +720,7 @@ impl LuaState {
         let saved_base = self.base;
         let saved_top = self.top;
         self.base = func_idx + 1;
+        self.leaf_result_base = func_idx;
         self.leaf_call = true;
         let call_result = func(self);
         self.leaf_call = false;
@@ -736,6 +737,67 @@ impl LuaState {
             return Ok(false);
         }
         self.finish_leaf_results(func_idx, n_results, num_results);
+        Ok(true)
+    }
+
+    #[inline(always)]
+    fn lookup_leaf_rust(&mut self, func_idx: usize) -> Option<crate::vm::closure::RustFn> {
+        if self.ci_overflow
+            || self.ci + 1 >= MAXCALLS
+            || self.hook.hook_mask & (MASK_CALL | MASK_RET) != 0
+            || !self.allows_leaf_call()
+        {
+            return None;
+        }
+        let Val::Function(closure_ref) = self.stack_get(func_idx) else {
+            return None;
+        };
+        let Some(Closure::Rust(rust)) = self.gc.closures.get(closure_ref) else {
+            return None;
+        };
+        rust.leaf.then_some(rust.func)
+    }
+
+    #[inline(always)]
+    fn setup_tfor_arguments(&mut self, ra: usize, cb: usize) {
+        self.ensure_stack_len(cb + 3);
+        let stack = &mut self.stack;
+        let first = stack[ra];
+        let second = stack[ra + 1];
+        let third = stack[ra + 2];
+        stack[cb] = first;
+        stack[cb + 1] = second;
+        stack[cb + 2] = third;
+    }
+
+    #[inline(always)]
+    fn try_leaf_tfor(&mut self, ra: usize, cb: usize, num_results: i32) -> LuaResult<bool> {
+        let Some(func) = self.lookup_leaf_rust(ra) else {
+            return Ok(false);
+        };
+        let saved_base = self.base;
+        let saved_top = self.top;
+        self.base = ra + 1;
+        self.top = ra + 3;
+        self.leaf_result_base = cb;
+        self.leaf_call = true;
+        let call_result = func(self);
+        self.leaf_call = false;
+        self.base = saved_base;
+        let n_results = match call_result {
+            Ok(n) => n,
+            Err(error) => {
+                self.setup_tfor_arguments(ra, cb);
+                self.top = cb + 3;
+                self.push_leaf_error_frame(cb, num_results);
+                return Err(error);
+            }
+        };
+        if n_results == crate::vm::closure::LEAF_FALLBACK_RESULT {
+            self.top = saved_top;
+            return Ok(false);
+        }
+        self.finish_leaf_results(cb, n_results, num_results);
         Ok(true)
     }
 
@@ -2145,26 +2207,17 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                 OpCode::TForLoop => {
                     // Generic for: call iterator function.
                     let cb = ra + 3;
-                    // Set up: R(A+3) = R(A), R(A+4) = R(A+1), R(A+5) = R(A+2)
-                    state.ensure_stack_len(cb + 3);
-                    {
-                        let stack = &mut state.stack;
-                        let first = stack[ra];
-                        let second = stack[ra + 1];
-                        let third = stack[ra + 2];
-                        stack[cb] = first;
-                        stack[cb + 1] = second;
-                        stack[cb + 2] = third;
-                    }
-                    state.top = cb + 3;
-
                     // Save pc before call.
                     state.call_stack[state.ci].saved_pc = pc;
-
                     let c = instr.c() as i32;
                     state.call_depth += 1;
                     let tfor_result = (|| {
                         state.check_stack_overflow()?;
+                        if state.try_leaf_tfor(ra, cb, c)? {
+                            return Ok(());
+                        }
+                        state.setup_tfor_arguments(ra, cb);
+                        state.top = cb + 3;
                         if state.try_fast_rust_call(cb, c)? {
                             return Ok(());
                         }
