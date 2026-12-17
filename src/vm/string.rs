@@ -30,17 +30,27 @@ use super::gc::trace::Trace;
 // LuaString
 // ---------------------------------------------------------------------------
 
+const INLINE_STRING_MAX: usize = 30;
+
+enum StringRepr {
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE_STRING_MAX],
+    },
+    Heap(Box<[u8]>),
+}
+
 /// A GC-managed Lua string with a cached hash.
 ///
 /// Strings are immutable after creation. The `hash` field is precomputed
 /// by [`lua_hash`] and cached for O(1) hash lookups. String content may
 /// contain embedded null bytes (Lua strings are length-delimited, not
-/// null-terminated).
+/// null-terminated). Short strings store their bytes inline to avoid a
+/// separate heap allocation and a second cache-line load.
 pub struct LuaString {
     /// Precomputed hash (PUC-Rio algorithm).
     hash: u32,
-    /// String content as a byte slice.
-    data: Box<[u8]>,
+    repr: StringRepr,
 }
 
 impl LuaString {
@@ -49,16 +59,26 @@ impl LuaString {
     /// This is an internal constructor. Use [`StringTable::intern`] for
     /// proper interning and deduplication.
     pub(crate) fn new(data: &[u8], hash: u32) -> Self {
-        Self {
-            hash,
-            data: data.into(),
-        }
+        let repr = if data.len() <= INLINE_STRING_MAX {
+            let mut bytes = [0u8; INLINE_STRING_MAX];
+            bytes[..data.len()].copy_from_slice(data);
+            StringRepr::Inline {
+                len: data.len() as u8,
+                bytes,
+            }
+        } else {
+            StringRepr::Heap(data.into())
+        };
+        Self { hash, repr }
     }
 
     pub(crate) fn from_vec(data: Vec<u8>, hash: u32) -> Self {
+        if data.len() <= INLINE_STRING_MAX {
+            return Self::new(&data, hash);
+        }
         Self {
             hash,
-            data: data.into_boxed_slice(),
+            repr: StringRepr::Heap(data.into_boxed_slice()),
         }
     }
 
@@ -71,24 +91,27 @@ impl LuaString {
     /// Returns the string content as a byte slice.
     #[inline]
     pub fn data(&self) -> &[u8] {
-        &self.data
+        match &self.repr {
+            StringRepr::Inline { len, bytes } => &bytes[..*len as usize],
+            StringRepr::Heap(data) => data,
+        }
     }
 
     /// Returns the length of the string in bytes.
     #[inline]
     pub fn len(&self) -> usize {
-        self.data.len()
+        self.data().len()
     }
 
     /// Returns `true` if the string is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.data().is_empty()
     }
 
     /// Returns the string content as a `&str` if it is valid UTF-8.
     pub fn as_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.data).ok()
+        std::str::from_utf8(self.data()).ok()
     }
 }
 
@@ -98,7 +121,7 @@ impl PartialEq for LuaString {
     /// by `GcRef` identity (O(1)); this content comparison is a fallback
     /// for the interning lookup itself.
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && bytes_equal(&self.data, &other.data)
+        self.hash == other.hash && bytes_equal(self.data(), other.data())
     }
 }
 
@@ -134,7 +157,7 @@ impl fmt::Debug for LuaString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.as_str() {
             Some(s) => write!(f, "LuaString({s:?})"),
-            None => write!(f, "LuaString({:?})", &*self.data),
+            None => write!(f, "LuaString({:?})", self.data()),
         }
     }
 }
@@ -145,7 +168,7 @@ impl fmt::Display for LuaString {
             write!(f, "{s}")
         } else {
             // Non-UTF-8 strings: write bytes as lossy.
-            let s = String::from_utf8_lossy(&self.data);
+            let s = String::from_utf8_lossy(self.data());
             write!(f, "{s}")
         }
     }
@@ -347,9 +370,9 @@ impl StringTable {
         value: GcRef<LuaString>,
     ) {
         if let Some(string) = arena.get(value)
-            && string.data.len() <= SHORT_CACHE_MAX
+            && string.data().len() <= SHORT_CACHE_MAX
         {
-            self.store_short_cache(hash, &string.data, value);
+            self.store_short_cache(hash, string.data(), value);
         }
     }
 
@@ -400,7 +423,7 @@ impl StringTable {
             };
             if slot.hash == hash
                 && let Some(s) = arena.get(r)
-                && bytes_equal(&s.data, data)
+                && bytes_equal(s.data(), data)
             {
                 resurrect_if_dead(arena, r, current_white);
                 self.store_short_cache(hash, data, r);
@@ -448,7 +471,7 @@ impl StringTable {
             };
             if slot.hash == hash
                 && let Some(s) = arena.get(r)
-                && bytes_equal(&s.data, &data)
+                && bytes_equal(s.data(), &data)
             {
                 resurrect_if_dead(arena, r, current_white);
                 self.store_short_cache(hash, &data, r);
@@ -483,13 +506,11 @@ impl StringTable {
         if end < start {
             return None;
         }
-        let hash = {
+        let (hash, cached) = {
             let s = arena.get(source)?;
-            lua_hash(&s.data[start..end])
-        };
-        let cached = {
-            let data = &arena.get(source)?.data[start..end];
-            self.find_short_cache(hash, data)
+            let data = &s.data()[start..end];
+            let hash = lua_hash(data);
+            (hash, self.find_short_cache(hash, data))
         };
         if let Some(r) = cached
             && arena.color(r).is_some()
@@ -498,7 +519,7 @@ impl StringTable {
             return Some(r);
         }
         let (found, insert_index) = {
-            let data = &arena.get(source)?.data[start..end];
+            let data = &arena.get(source)?.data()[start..end];
             let mask = self.slots.len() - 1;
             let mut index = (hash as usize) & mask;
             loop {
@@ -508,7 +529,7 @@ impl StringTable {
                 };
                 if slot.hash == hash
                     && let Some(s) = arena.get(r)
-                    && bytes_equal(&s.data, data)
+                    && bytes_equal(s.data(), data)
                 {
                     self.store_short_cache(hash, data, r);
                     break (Some(r), index);
@@ -520,11 +541,11 @@ impl StringTable {
             resurrect_if_dead(arena, r, current_white);
             return Some(r);
         }
-        let bytes = {
+        let string = {
             let s = arena.get(source)?;
-            s.data[start..end].to_vec()
+            LuaString::new(&s.data()[start..end], hash)
         };
-        let r = arena.alloc(LuaString::from_vec(bytes, hash), current_white);
+        let r = arena.alloc(string, current_white);
         self.slots[insert_index] = StringSlot {
             hash,
             entry: Some(r),
