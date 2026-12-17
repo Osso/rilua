@@ -357,9 +357,6 @@ impl StringTable {
             {
                 continue;
             }
-            if slot.epoch == epoch {
-                return Some(r);
-            }
             let Some(color) = arena.color(r) else {
                 slot.value = None;
                 continue;
@@ -582,6 +579,9 @@ impl StringTable {
         self.sync_cache_white(current_white);
         let cache_slot = Self::substring_slot(source, start, end);
         let cache_epoch = self.cache_epoch;
+        if arena.get(source).is_none() {
+            return None;
+        }
         if let Some(entry) = self.substring_cache[cache_slot]
             && entry.source == source
             && entry.start == start as u32
@@ -589,17 +589,16 @@ impl StringTable {
             && start <= u32::MAX as usize
             && end <= u32::MAX as usize
         {
-            if entry.epoch == cache_epoch {
-                return Some(entry.result);
-            }
             if let Some(color) = arena.color(entry.result) {
                 if color == current_white.other_white() {
                     arena.set_color(entry.result, current_white);
                 }
-                self.substring_cache[cache_slot] = Some(SubstringCacheEntry {
-                    epoch: cache_epoch,
-                    ..entry
-                });
+                if entry.epoch != cache_epoch {
+                    self.substring_cache[cache_slot] = Some(SubstringCacheEntry {
+                        epoch: cache_epoch,
+                        ..entry
+                    });
+                }
                 return Some(entry.result);
             }
             self.substring_cache[cache_slot] = None;
@@ -709,14 +708,15 @@ impl StringTable {
         }
     }
 
-    /// Removes a `GcRef` from its bucket.
+    /// Removes a `GcRef` from its bucket and from the lookup caches.
     ///
     /// Called during GC sweep when a string is collected. Decrements the
     /// count. The caller is responsible for freeing the arena slot.
     pub fn remove(&mut self, r: GcRef<LuaString>, arena: &Arena<LuaString>) {
-        if arena.get(r).is_none() {
+        let Some(string) = arena.get(r) else {
             return;
-        }
+        };
+        let hash = string.hash();
         let mut found = false;
         let mut new_slots = vec![StringSlot::EMPTY; self.slots.len()];
         for &slot in &self.slots {
@@ -733,6 +733,8 @@ impl StringTable {
             self.slots = new_slots;
             self.count -= 1;
         }
+        self.invalidate_short_cache_ref(hash, r);
+        self.invalidate_substring_cache_ref(r);
     }
 
     /// Retains only entries for which `predicate` returns `true`.
@@ -745,17 +747,45 @@ impl StringTable {
     {
         let mut new_slots = vec![StringSlot::EMPTY; self.slots.len()];
         let mut count = 0usize;
-        for &slot in &self.slots {
+        let mut removed = false;
+        for index in 0..self.slots.len() {
+            let slot = self.slots[index];
             let Some(entry) = slot.entry else {
                 continue;
             };
             if predicate(entry) {
                 Self::insert_slot(&mut new_slots, slot);
                 count += 1;
+            } else {
+                removed = true;
+                self.invalidate_short_cache_ref(slot.hash, entry);
             }
+        }
+        if removed {
+            self.substring_cache = [None; 64];
         }
         self.slots = new_slots;
         self.count = count;
+    }
+
+    fn invalidate_short_cache_ref(&mut self, hash: u32, r: GcRef<LuaString>) {
+        if self.short_cache.is_empty() {
+            return;
+        }
+        let set = &mut self.short_cache[Self::short_cache_set(hash)];
+        for slot in &mut set.slots {
+            if slot.value == Some(r) {
+                slot.value = None;
+            }
+        }
+    }
+
+    fn invalidate_substring_cache_ref(&mut self, r: GcRef<LuaString>) {
+        for entry in &mut self.substring_cache {
+            if entry.is_some_and(|entry| entry.source == r || entry.result == r) {
+                *entry = None;
+            }
+        }
     }
 
     /// Removes intern table entries that reference dead (freed) strings.
@@ -1195,6 +1225,77 @@ mod tests {
             initial_buckets * 4,
             "reserve should avoid immediately rehashing again after a near-capacity hint"
         );
+    }
+
+    #[test]
+    fn remove_free_and_reintern_allocates_a_live_short_string() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let hash = lua_hash(b"hello");
+
+        let removed = table.intern_hashed(b"hello", hash, &mut arena, Color::White0);
+        table.remove(removed, &arena);
+        arena.free(removed).expect("string freed");
+
+        let fresh = table.intern_hashed(b"hello", hash, &mut arena, Color::White0);
+        assert_ne!(fresh, removed, "freed handle must not be returned");
+        assert_eq!(
+            arena.get(fresh).expect("fresh handle is live").data(),
+            b"hello"
+        );
+        assert_eq!(table.count(), 1);
+    }
+
+    #[test]
+    fn remove_free_and_reintern_allocates_a_live_substring() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let source_bytes = b"abcdefghijklmnopqrstuvwxyz";
+        let source = table.intern(source_bytes, &mut arena, Color::White0);
+
+        let removed = table
+            .intern_subslice(source, 0, 10, &mut arena, Color::White0)
+            .expect("substring cached");
+        table.remove(removed, &arena);
+        arena.free(removed).expect("substring freed");
+
+        let fresh = table
+            .intern_subslice(source, 0, 10, &mut arena, Color::White0)
+            .expect("substring re-interned");
+        assert_ne!(fresh, removed, "freed substring must not be returned");
+        assert_eq!(
+            arena.get(fresh).expect("fresh substring is live").data(),
+            b"abcdefghij"
+        );
+    }
+
+    #[test]
+    fn gc_stress_reinterning_after_remove_and_white_flips_stays_live() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let content = b"gc-stress-reusable-short";
+        let hash = lua_hash(content);
+        let mut current_white = Color::White0;
+
+        for round in 0..64 {
+            let live = table.intern_hashed(content, hash, &mut arena, current_white);
+            assert!(arena.get(live).is_some());
+            let previous_white = current_white;
+            current_white = current_white.other_white();
+            table.on_white_flip();
+            let revived = table.intern_hashed(content, hash, &mut arena, current_white);
+            assert_eq!(revived, live);
+            let (freed, _, done) = arena.sweep_partial(previous_white, current_white, 0, u32::MAX);
+            assert!(done);
+            assert_eq!(freed, 0, "cached live string must survive sweep");
+            if round % 3 == 0 {
+                table.remove(revived, &arena);
+                arena.free(revived).expect("live string freed");
+                let fresh = table.intern_hashed(content, hash, &mut arena, current_white);
+                assert_ne!(fresh, revived);
+                assert_eq!(arena.get(fresh).expect("fresh string live").data(), content);
+            }
+        }
     }
 
     #[test]

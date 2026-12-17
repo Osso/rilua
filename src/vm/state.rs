@@ -663,6 +663,16 @@ impl Trace for LuaThread {
 // LuaState
 // ---------------------------------------------------------------------------
 
+/// Cached result of a closure taint lookup, validated against the live
+/// registry and stamp-table revisions.
+pub(crate) struct ClosureTaintCacheEntry {
+    pub closure: GcRef<Closure>,
+    pub stamps: GcRef<Table>,
+    pub registry_version: u32,
+    pub stamps_version: u32,
+    pub taint: Option<String>,
+}
+
 /// Cached result of a table lookup through the string type metatable's
 /// `__index` table. Validated by the metatable/index-table content revisions.
 #[derive(Clone, Copy)]
@@ -796,9 +806,10 @@ pub struct LuaState {
 
     /// Direct-mapped cache of closure taint lookups.
     ///
-    /// Invalidated by `set_closure_taint`; validated against the live closure
-    /// arena so a collected closure cannot inherit another closure's stamp.
-    pub(crate) closure_taint_cache: [Option<(GcRef<Closure>, Option<String>)>; 8],
+    /// Each entry records the stamp table and the registry/stamp table
+    /// versions it was read from, so direct registry or table writes cannot
+    /// leave a stale stamp visible.
+    pub(crate) closure_taint_cache: [Option<ClosureTaintCacheEntry>; 8],
 
     /// Direct-mapped cache of string method lookups through `__index`.
     pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],

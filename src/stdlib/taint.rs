@@ -7,7 +7,7 @@ use crate::error::{LuaResult, runtime_error};
 use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
-use crate::vm::state::LuaState;
+use crate::vm::state::{ClosureTaintCacheEntry, LuaState};
 use crate::vm::table::Table;
 use crate::vm::value::Val;
 
@@ -178,7 +178,7 @@ pub fn set_closure_taint(
     let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
     if state.closure_taint_cache[slot]
         .as_ref()
-        .is_some_and(|(cached, _)| *cached == closure)
+        .is_some_and(|entry| entry.closure == closure)
     {
         state.closure_taint_cache[slot] = None;
     }
@@ -212,28 +212,63 @@ pub(crate) fn closure_taint_loaded(
     closure: GcRef<Closure>,
 ) -> Option<String> {
     let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
-    if let Some((cached, taint)) = &state.closure_taint_cache[slot]
-        && *cached == closure
+    if let Some(entry) = &state.closure_taint_cache[slot]
+        && entry.closure == closure
+        && closure_taint_entry_current(state, entry)
     {
-        return taint.clone();
+        return entry.taint.clone();
     }
-    let taint = lookup_closure_taint(state, closure);
-    state.closure_taint_cache[slot] = Some((closure, taint.clone()));
+    let (taint, versions) = lookup_closure_taint(state, closure);
+    if let Some((stamps, registry_version, stamps_version)) = versions {
+        state.closure_taint_cache[slot] = Some(ClosureTaintCacheEntry {
+            closure,
+            stamps,
+            registry_version,
+            stamps_version,
+            taint: taint.clone(),
+        });
+    }
     taint
 }
 
-fn lookup_closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<String> {
-    let key = state.gc.intern_string_static(CLOSURE_TAINT_KEY.as_bytes());
-    let registry = state.gc.tables.get(state.registry)?;
-    let Val::Table(stamps) = registry.get_str(key, &state.gc.string_arena) else {
-        return None;
-    };
-    let value = state
+#[inline]
+fn closure_taint_entry_current(state: &LuaState, entry: &ClosureTaintCacheEntry) -> bool {
+    state
         .gc
         .tables
-        .get(stamps)?
-        .get(Val::Function(closure), &state.gc.string_arena);
-    decode_taint_name(state, value)
+        .get(state.registry)
+        .is_some_and(|registry| registry.version() == entry.registry_version)
+        && state
+            .gc
+            .tables
+            .get(entry.stamps)
+            .is_some_and(|stamps| stamps.version() == entry.stamps_version)
+}
+
+fn lookup_closure_taint(
+    state: &mut LuaState,
+    closure: GcRef<Closure>,
+) -> (Option<String>, Option<(GcRef<Table>, u32, u32)>) {
+    let key = state.gc.intern_string_static(CLOSURE_TAINT_KEY.as_bytes());
+    let (value, stamps, registry_version, stamps_version) = {
+        let Some(registry) = state.gc.tables.get(state.registry) else {
+            return (None, None);
+        };
+        let registry_version = registry.version();
+        let Val::Table(stamps) = registry.get_str(key, &state.gc.string_arena) else {
+            return (None, None);
+        };
+        let Some(stamps_table) = state.gc.tables.get(stamps) else {
+            return (None, None);
+        };
+        let stamps_version = stamps_table.version();
+        let value = stamps_table.get(Val::Function(closure), &state.gc.string_arena);
+        (value, stamps, registry_version, stamps_version)
+    };
+    (
+        decode_taint_name(state, value),
+        Some((stamps, registry_version, stamps_version)),
+    )
 }
 
 /// Read the existing closure stamp during calls.
@@ -987,6 +1022,39 @@ mod tests {
             get_closure_taint(&mut state, closure_ref).as_deref(),
             Some("RegistryAddon")
         );
+    }
+
+    #[test]
+    fn closure_stamp_cache_tracks_direct_registry_and_stamp_table_writes() {
+        let mut lua = Lua::new().expect("failed to create Lua state");
+        lua.exec(
+            r#"
+            local probe = debug.getstacktaint
+            local function f(read)
+                if read then
+                    local name = probe()
+                    return name
+                end
+            end
+            debug.setobjecttaint(f, 'A')
+            local stamps = debug.getregistry().__closure_taint
+            f(false)
+            stamps[f] = 'B'
+            _observed = f(true)
+            local replacement = {}
+            replacement[f] = 'C'
+            debug.getregistry().__closure_taint = replacement
+            _observedReplaced = f(true)
+            "#,
+        )
+        .expect("direct stamp write script should execute");
+
+        let observed: String = lua.global("_observed").expect("observed stamp");
+        let observed_replaced: String = lua
+            .global("_observedReplaced")
+            .expect("observed replaced stamp");
+        assert_eq!(observed, "B");
+        assert_eq!(observed_replaced, "C");
     }
 
     #[test]
