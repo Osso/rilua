@@ -246,6 +246,7 @@ impl StringSlot {
 /// bucket count is half the physical slot count, keeping the load factor at
 /// or below 0.5 and preserving the existing growth and shrink thresholds.
 pub struct StringTable {
+    substring_cache: [Option<(GcRef<LuaString>, usize, usize, GcRef<LuaString>)>; 64],
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
@@ -309,6 +310,7 @@ impl StringTable {
             bucket_count,
             count: 0,
             short_cache: Vec::new(),
+            substring_cache: [None; 64],
         }
     }
 
@@ -386,7 +388,7 @@ impl StringTable {
         slots[index] = slot;
     }
 
-    /// Marks cached short strings as GC roots during the mark phase.
+    /// Marks cached substrings and short strings as GC roots.
     #[inline]
     pub fn mark_short_cache(&self, arena: &mut Arena<LuaString>) {
         for set in &self.short_cache {
@@ -396,6 +398,14 @@ impl StringTable {
                 }
             }
         }
+        for &(_, _, _, result) in self.substring_cache.iter().flatten() {
+            arena.mark_white_unfrozen(result, Color::Black);
+        }
+    }
+
+    #[inline]
+    fn substring_slot(source: GcRef<LuaString>, start: usize, end: usize) -> usize {
+        ((source.index() as usize) ^ start ^ end) & 63
     }
 
     /// Interns a string: returns the existing `GcRef` if the same content
@@ -512,6 +522,14 @@ impl StringTable {
         if end < start {
             return None;
         }
+        let cache_slot = Self::substring_slot(source, start, end);
+        if let Some((key_source, key_start, key_end, result)) = self.substring_cache[cache_slot]
+            && key_source == source
+            && key_start == start
+            && key_end == end
+        {
+            return Some(result);
+        }
         let (hash, cached) = {
             let s = arena.get(source)?;
             let data = &s.data()[start..end];
@@ -519,6 +537,7 @@ impl StringTable {
             (hash, self.find_short_cache(hash, data))
         };
         if let Some(r) = cached {
+            self.substring_cache[cache_slot] = Some((source, start, end, r));
             return Some(r);
         }
         let (found, insert_index) = {
@@ -542,6 +561,7 @@ impl StringTable {
         };
         if let Some(r) = found {
             resurrect_if_dead(arena, r, current_white);
+            self.substring_cache[cache_slot] = Some((source, start, end, r));
             return Some(r);
         }
         let string = {
@@ -558,6 +578,7 @@ impl StringTable {
             self.grow(arena);
         }
         self.store_short_cache_arena(hash, arena, r);
+        self.substring_cache[cache_slot] = Some((source, start, end, r));
         Some(r)
     }
 

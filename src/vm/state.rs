@@ -277,17 +277,6 @@ impl Gc {
         r
     }
 
-    /// Validates an existing string reference and revives it if the
-    /// collector marked it dead but has not swept it yet.
-    #[inline]
-    pub fn resurrect_existing_string(&mut self, r: GcRef<LuaString>) -> Option<GcRef<LuaString>> {
-        let color = self.string_arena.color(r)?;
-        if color == self.current_white.other_white() {
-            self.string_arena.set_color(r, self.current_white);
-        }
-        Some(r)
-    }
-
     /// Interns a slice of an interned string, avoiding a copy on a hit.
     pub fn intern_string_subslice(
         &mut self,

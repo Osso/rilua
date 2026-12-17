@@ -235,16 +235,6 @@ fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_re
     }
 }
 
-#[inline(always)]
-fn cached_value_alive(state: &LuaState, value: Val) -> bool {
-    match value {
-        Val::Str(r) => state.gc.string_arena.get(r).is_some(),
-        Val::Table(r) => state.gc.tables.get(r).is_some(),
-        Val::Function(r) => state.gc.closures.get(r).is_some(),
-        _ => true,
-    }
-}
-
 fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> bool {
     let Val::Str(key_ref) = key else {
         return false;
@@ -267,7 +257,6 @@ fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> b
             && let Some((version, flags, has_taint)) = index_info
             && version == entry.index_version
             && flags == 0
-            && cached_value_alive(state, entry.value)
             && !crate::table_security::table_wraps_contents(state, entry.index_table)
         {
             if has_taint {
