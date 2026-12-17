@@ -839,6 +839,7 @@ impl Table {
         let idx = (key as u64).wrapping_sub(1);
         if idx < self.array.len() as u64 {
             self.array[idx as usize] = value;
+            self.version = self.version.wrapping_add(1);
             return true;
         }
 
@@ -856,6 +857,7 @@ impl Table {
                 && n == nk
             {
                 node.value = value;
+                self.version = self.version.wrapping_add(1);
                 return true;
             }
             cur = node.next;

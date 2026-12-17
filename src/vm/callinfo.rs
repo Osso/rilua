@@ -68,6 +68,7 @@ impl CallInfo {
     /// The initial frame has func=0, base=1, and no saved PC.
     /// It represents the C-level entry point before any Lua code runs.
     #[must_use]
+    #[inline]
     pub fn new(func: usize, base: usize, top: usize, num_results: i32) -> Self {
         Self {
             func,

@@ -555,7 +555,7 @@ pub enum CallResult {
 }
 
 impl LuaState {
-    #[inline]
+    #[inline(always)]
     fn ensure_stack_len(&mut self, needed: usize) {
         if needed > self.stack.len() {
             self.stack.resize(needed, Val::Nil);
@@ -686,6 +686,7 @@ impl LuaState {
     /// iterators when no debug hooks are active and the call depth fits
     /// the normal CI budget. Returns `Ok(false)` when the generic path
     /// must handle the call.
+    #[inline(always)]
     fn try_fast_rust_call(&mut self, func_idx: usize, num_results: i32) -> LuaResult<bool> {
         if self.ci_overflow
             || self.ci + 1 >= MAXCALLS
@@ -969,7 +970,7 @@ impl LuaState {
         Ok(wanted != LUA_MULTRET)
     }
 
-    #[inline]
+    #[inline(always)]
     fn finish_rust_call_fast(&mut self, first_result: usize, wanted: i32) {
         let ci_func = self.call_stack[self.ci].func;
         self.pop_ci();
@@ -977,7 +978,7 @@ impl LuaState {
         self.place_results(ci_func, first_result, wanted);
     }
 
-    #[inline]
+    #[inline(always)]
     fn place_results(&mut self, ci_func: usize, first_result: usize, wanted: i32) {
         if wanted == 1 {
             let result = if first_result < self.top {
@@ -1842,7 +1843,9 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                         pc,
                         reg: (!is_k(field)).then_some(field as usize),
                     };
-                    let equal = if let Some(equal) = checked_secret_equality(
+                    let equal = if let (Val::Str(left), Val::Str(right)) = (b_val, c_val) {
+                        left == right
+                    } else if let Some(equal) = checked_secret_equality(
                         state,
                         (b_val, Some(operand(instr.b()))),
                         (c_val, Some(operand(instr.c()))),

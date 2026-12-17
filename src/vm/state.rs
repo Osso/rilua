@@ -986,6 +986,17 @@ impl LuaState {
         self.top += 1;
     }
 
+    /// Pushes two values onto the stack at `top` and advances `top` by two.
+    #[inline]
+    pub fn push_two(&mut self, first: Val, second: Val) {
+        if self.top + 1 >= self.stack.len() {
+            self.stack.resize(self.top + 2, Val::Nil);
+        }
+        self.stack[self.top] = first;
+        self.stack[self.top + 1] = second;
+        self.top += 2;
+    }
+
     /// Pops the top value from the stack and returns it.
     ///
     /// Returns `Val::Nil` if the stack is empty.
