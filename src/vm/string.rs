@@ -264,8 +264,8 @@ pub struct StringTable {
     cache_white: Option<Color>,
 }
 
-const SHORT_CACHE_SETS: usize = 8192;
-const SHORT_CACHE_BITS: u32 = 13;
+const SHORT_CACHE_SETS: usize = 32768;
+const SHORT_CACHE_BITS: u32 = 15;
 const SHORT_CACHE_MAX: usize = 32;
 
 #[derive(Clone, Copy)]
