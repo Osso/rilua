@@ -209,6 +209,12 @@ pub struct RustClosure {
     /// Per-closure environment table (fenv). `None` means use global.
     /// Matches PUC-Rio's `CClosure.env`.
     pub env: Option<GcRef<Table>>,
+    /// Whether the VM may call this function without allocating a CallInfo
+    /// frame when the caller and closure are both untainted and no hooks or
+    /// secret-access contexts are active. Marked functions must write results
+    /// through `LuaState::leaf_result` when `in_leaf_call()` is true and return
+    /// `LEAF_FALLBACK_RESULT` to request the ordinary framed call.
+    pub leaf: bool,
 }
 
 impl std::fmt::Debug for RustClosure {
@@ -229,9 +235,21 @@ impl RustClosure {
             upvalues: Vec::new(),
             name: name.to_string(),
             env: None,
+            leaf: false,
         }
     }
+
+    /// Creates a new Rust closure eligible for the leaf call fast path.
+    #[must_use]
+    pub fn new_leaf(func: RustFn, name: &str) -> Self {
+        let mut closure = Self::new(func, name);
+        closure.leaf = true;
+        closure
+    }
 }
+
+/// Sentinel result count requesting an ordinary framed call for a leaf closure.
+pub const LEAF_FALLBACK_RESULT: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
 // Closure enum

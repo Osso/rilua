@@ -697,11 +697,79 @@ impl LuaState {
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
             return Ok(false);
         };
-        let Some(Closure::Rust(rust_closure)) = self.gc.closures.get(closure_ref) else {
-            return Ok(false);
+        let (func, leaf) = match self.gc.closures.get(closure_ref) {
+            Some(Closure::Rust(rust_closure)) => (rust_closure.func, rust_closure.leaf),
+            _ => return Ok(false),
         };
-        let func = rust_closure.func;
         let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
+        if leaf && closure_taint.is_none() && self.allows_leaf_call() {
+            return self.call_leaf_rust(func_idx, func, num_results);
+        }
+        self.call_framed_rust(func_idx, func, num_results, closure_taint)
+    }
+
+    #[inline(always)]
+    fn call_leaf_rust(
+        &mut self,
+        func_idx: usize,
+        func: crate::vm::closure::RustFn,
+        num_results: i32,
+    ) -> LuaResult<bool> {
+        let saved_base = self.base;
+        let saved_top = self.top;
+        self.base = func_idx + 1;
+        self.leaf_call = true;
+        let call_result = func(self);
+        self.leaf_call = false;
+        let n_results = match call_result {
+            Ok(n) => n,
+            Err(error) => {
+                self.push_leaf_error_frame(func_idx, num_results);
+                return Err(error);
+            }
+        };
+        self.base = saved_base;
+        if n_results == crate::vm::closure::LEAF_FALLBACK_RESULT {
+            self.top = saved_top;
+            return Ok(false);
+        }
+        self.finish_leaf_results(func_idx, n_results, num_results);
+        Ok(true)
+    }
+
+    #[cold]
+    fn push_leaf_error_frame(&mut self, func_idx: usize, num_results: i32) {
+        let ci_top = self.top + LUA_MINSTACK;
+        self.ensure_stack_len(ci_top);
+        let ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
+        self.push_ci(ci);
+        self.base = func_idx + 1;
+    }
+
+    #[inline(always)]
+    fn finish_leaf_results(&mut self, func_idx: usize, n_results: u32, wanted: i32) {
+        if wanted == LUA_MULTRET {
+            self.top = func_idx + n_results as usize;
+            return;
+        }
+        let wanted = wanted as usize;
+        if n_results < wanted as u32 {
+            self.ensure_stack_len(func_idx + wanted);
+            for offset in n_results as usize..wanted {
+                self.stack[func_idx + offset] = Val::Nil;
+            }
+        }
+        self.top = func_idx + wanted;
+    }
+
+    #[inline(always)]
+    fn call_framed_rust(
+        &mut self,
+        func_idx: usize,
+        func: crate::vm::closure::RustFn,
+        num_results: i32,
+        closure_taint: Option<String>,
+    ) -> LuaResult<bool> {
         self.ensure_stack_len(self.top + LUA_MINSTACK);
         let ci_top = self.top + LUA_MINSTACK;
         let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);

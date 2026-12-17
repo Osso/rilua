@@ -444,6 +444,21 @@ impl Table {
         self.nodes.len() as u32
     }
 
+    /// Returns the first occupied hash node at or after `start` as
+    /// `(index, key, value)`.
+    #[inline]
+    pub fn next_hash_from(&self, start: u32) -> Option<(u32, Val, Val)> {
+        let mut index = start as usize;
+        while index < self.nodes.len() {
+            let node = &self.nodes[index];
+            if !node.key.is_nil() && !node.value.is_nil() {
+                return Some((index as u32, node.key, node.value));
+            }
+            index += 1;
+        }
+        None
+    }
+
     /// Returns the key-value pair at hash node index `idx`, if the node
     /// is occupied (key is not nil).
     ///

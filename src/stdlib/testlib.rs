@@ -444,6 +444,7 @@ fn run_testc_program(
                     upvalues,
                     name: "testC_closure".to_string(),
                     env,
+                    leaf: false,
                 });
                 let cr = state.gc.alloc_closure(closure);
                 state.push(Val::Function(cr));
@@ -676,6 +677,7 @@ fn run_testc_program(
                             upvalues: Vec::new(),
                             name,
                             env: None,
+                            leaf: false,
                         });
                         let cr = state.gc.alloc_closure(new_cl);
                         state.push(Val::Function(cr));

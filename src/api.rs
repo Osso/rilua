@@ -184,6 +184,14 @@ pub trait LuaApiMut: LuaApi {
         self.set_global_val(name, Val::Function(closure_ref))
     }
 
+    /// Registers a Rust function eligible for the leaf call fast path.
+    fn register_leaf_function(&mut self, name: &str, func: RustFn) -> LuaResult<()> {
+        let state = self.state_mut();
+        let closure = Closure::Rust(RustClosure::new_leaf(func, name));
+        let closure_ref = state.gc.alloc_closure(closure);
+        self.set_global_val(name, Val::Function(closure_ref))
+    }
+
     // -----------------------------------------------------------------------
     // GC control
     // -----------------------------------------------------------------------

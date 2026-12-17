@@ -277,6 +277,28 @@ impl Gc {
         r
     }
 
+    /// Interns a slice of an interned string, avoiding a copy on a hit.
+    pub fn intern_string_subslice(
+        &mut self,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+    ) -> Option<GcRef<LuaString>> {
+        let old_count = self.string_arena.len();
+        let r = self.strings.intern_subslice(
+            source,
+            start,
+            end,
+            &mut self.string_arena,
+            self.current_white,
+        )?;
+        if self.string_arena.len() > old_count {
+            let est = super::gc::collector::EST_STRING_SIZE + end.saturating_sub(start);
+            self.gc_state.track_alloc(est);
+        }
+        Some(r)
+    }
+
     /// Interns owned string bytes using a caller-provided cached Lua hash.
     ///
     /// If the content is new, ownership moves into the interned Lua string.
@@ -780,6 +802,9 @@ pub struct LuaState {
     /// Direct-mapped cache of string method lookups through `__index`.
     pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
 
+    /// True while a leaf-eligible Rust function runs without a CallInfo frame.
+    pub(crate) leaf_call: bool,
+
     /// Application-specific data, type-erased.
     ///
     /// Allows the host to store arbitrary state accessible from Rust functions
@@ -877,6 +902,7 @@ impl LuaState {
             has_secret_contents_policy: false,
             closure_taint_cache: std::array::from_fn(|_| None),
             string_method_cache: [None; 8],
+            leaf_call: false,
             app_data: None,
         }
     }
@@ -889,6 +915,22 @@ impl LuaState {
     /// This host setting is shared by all coroutines; no Lua API is installed.
     pub fn set_named_nil_global_calls(&mut self, enabled: bool) {
         self.named_nil_global_calls = enabled;
+    }
+
+    /// Returns whether a leaf Rust function is running without a frame.
+    #[inline(always)]
+    pub fn in_leaf_call(&self) -> bool {
+        self.leaf_call
+    }
+
+    /// Writes a leaf call result at `base - 1 + offset`.
+    #[inline(always)]
+    pub fn leaf_result(&mut self, offset: usize, value: Val) {
+        let index = self.base - 1 + offset;
+        if index >= self.stack.len() {
+            self.stack.resize(index + 1, Val::Nil);
+        }
+        self.stack[index] = value;
     }
 
     /// Returns whether the current table lookup originated from a syntactic

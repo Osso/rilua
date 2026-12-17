@@ -41,7 +41,7 @@ pub use conversion::{FromLua, FromLuaMulti, IntoLua, IntoLuaMulti};
 pub use error::{LuaError, LuaResult, RuntimeError, runtime_error};
 pub use handles::{AnyUserData, Function, Table, Thread};
 pub use stdlib::StdLib;
-pub use vm::closure::RustFn;
+pub use vm::closure::{LEAF_FALLBACK_RESULT, RustFn};
 pub use vm::proto::ProtoRef;
 pub use vm::state::ThreadStatus;
 pub use vm::value::Val;

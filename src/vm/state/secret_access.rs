@@ -85,8 +85,14 @@ impl LuaState {
         })
     }
 
+    /// Whether a leaf Rust call preserves frame-visible security state.
+    #[inline(always)]
+    pub(crate) fn allows_leaf_call(&self) -> bool {
+        self.secret_access_contexts.is_none() && self.call_stack[self.ci].taint.is_none()
+    }
+
     /// Prune frames unwound directly by pcall/host APIs before a slot is reused.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn prune_secret_contexts(&mut self) {
         if let Some(contexts) = &mut self.secret_access_contexts {
             contexts.prune(self.current_thread, self.ci);

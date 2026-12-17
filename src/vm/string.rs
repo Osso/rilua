@@ -330,6 +330,51 @@ impl StringTable {
         r
     }
 
+    /// Interns a slice of an existing interned string without copying it
+    /// on a deduplication hit.
+    pub fn intern_subslice(
+        &mut self,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
+        let len = end.checked_sub(start)?;
+        let hash = {
+            let s = arena.get(source)?;
+            lua_hash(&s.data[start..end])
+        };
+        let found = {
+            let data = &arena.get(source)?.data[start..end];
+            let mask = self.slots.len() - 1;
+            let mut index = (hash as usize) & mask;
+            loop {
+                let slot = self.slots[index];
+                let Some(r) = slot.entry else {
+                    break None;
+                };
+                if slot.hash == hash
+                    && let Some(s) = arena.get(r)
+                    && s.data.len() == len
+                    && &*s.data == data
+                {
+                    break Some(r);
+                }
+                index = (index + 1) & mask;
+            }
+        };
+        if let Some(r) = found {
+            resurrect_if_dead(arena, r, current_white);
+            return Some(r);
+        }
+        let bytes = {
+            let s = arena.get(source)?;
+            s.data[start..end].to_vec()
+        };
+        Some(self.intern_hashed_owned(bytes, hash, arena, current_white))
+    }
+
     /// Returns the number of interned strings.
     #[inline]
     pub fn count(&self) -> usize {
