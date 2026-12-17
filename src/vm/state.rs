@@ -278,6 +278,7 @@ impl Gc {
     }
 
     /// Interns a slice of an interned string, avoiding a copy on a hit.
+    #[inline]
     pub fn intern_string_subslice(
         &mut self,
         source: GcRef<LuaString>,
