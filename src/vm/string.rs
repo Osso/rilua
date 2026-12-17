@@ -246,6 +246,7 @@ impl StringSlot {
 /// bucket count is half the physical slot count, keeping the load factor at
 /// or below 0.5 and preserving the existing growth and shrink thresholds.
 pub struct StringTable {
+    short_cache_white: Option<Color>,
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
@@ -309,6 +310,7 @@ impl StringTable {
             bucket_count,
             count: 0,
             short_cache: Vec::new(),
+            short_cache_white: None,
         }
     }
 
@@ -386,6 +388,23 @@ impl StringTable {
         slots[index] = slot;
     }
 
+    /// Drops all short-intern cache entries when the collector flips white.
+    #[inline]
+    pub fn clear_short_cache(&mut self) {
+        for set in &mut self.short_cache {
+            *set = ShortCacheSet::EMPTY;
+        }
+        self.short_cache_white = None;
+    }
+
+    #[inline]
+    fn sync_short_cache(&mut self, current_white: Color) {
+        if self.short_cache_white != Some(current_white) {
+            self.clear_short_cache();
+            self.short_cache_white = Some(current_white);
+        }
+    }
+
     /// Interns a string: returns the existing `GcRef` if the same content
     /// exists, otherwise allocates a new `LuaString` in the arena.
     ///
@@ -408,10 +427,8 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        if let Some(r) = self.find_short_cache(hash, data)
-            && arena.color(r).is_some()
-        {
-            resurrect_if_dead(arena, r, current_white);
+        self.sync_short_cache(current_white);
+        if let Some(r) = self.find_short_cache(hash, data) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -456,10 +473,8 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        if let Some(r) = self.find_short_cache(hash, &data)
-            && arena.color(r).is_some()
-        {
-            resurrect_if_dead(arena, r, current_white);
+        self.sync_short_cache(current_white);
+        if let Some(r) = self.find_short_cache(hash, &data) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -506,16 +521,14 @@ impl StringTable {
         if end < start {
             return None;
         }
+        self.sync_short_cache(current_white);
         let (hash, cached) = {
             let s = arena.get(source)?;
             let data = &s.data()[start..end];
             let hash = lua_hash(data);
             (hash, self.find_short_cache(hash, data))
         };
-        if let Some(r) = cached
-            && arena.color(r).is_some()
-        {
-            resurrect_if_dead(arena, r, current_white);
+        if let Some(r) = cached {
             return Some(r);
         }
         let (found, insert_index) = {

@@ -185,6 +185,8 @@ pub struct Gc {
     pub threads: Arena<LuaThread>,
     /// Current white color for new allocations.
     pub current_white: Color,
+    /// Incremented whenever the collector flips white colors.
+    pub sweep_epoch: u64,
     /// Per-type metatables. Indexed by type tag (see `metatable::type_tag`).
     /// Tables and userdata have per-instance metatables; other types use these.
     pub type_metatables: [Option<GcRef<Table>>; NUM_TYPE_TAGS],
@@ -215,6 +217,7 @@ impl Gc {
             userdata: Arena::new(),
             threads: Arena::new(),
             current_white: Color::White0,
+            sweep_epoch: 0,
             type_metatables: [None; NUM_TYPE_TAGS],
             tm_names: [None; TM_N],
             type_name_refs: [None; NUM_TYPE_TAGS],
@@ -275,17 +278,6 @@ impl Gc {
             self.gc_state.track_alloc(est);
         }
         r
-    }
-
-    /// Validates an existing string reference and revives it if the
-    /// collector marked it dead but has not swept it yet.
-    #[inline]
-    pub fn resurrect_existing_string(&mut self, r: GcRef<LuaString>) -> Option<GcRef<LuaString>> {
-        let color = self.string_arena.color(r)?;
-        if color == self.current_white.other_white() {
-            self.string_arena.set_color(r, self.current_white);
-        }
-        Some(r)
     }
 
     /// Interns a slice of an interned string, avoiding a copy on a hit.
