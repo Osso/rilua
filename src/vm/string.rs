@@ -226,6 +226,27 @@ pub struct StringTable {
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
+    short_cache: Vec<ShortCacheSlot>,
+}
+
+const SHORT_CACHE_SLOTS: usize = 16384;
+const SHORT_CACHE_MAX: usize = 32;
+
+#[derive(Clone, Copy)]
+struct ShortCacheSlot {
+    hash: u32,
+    len: u32,
+    bytes: [u8; SHORT_CACHE_MAX],
+    value: Option<GcRef<LuaString>>,
+}
+
+impl ShortCacheSlot {
+    const EMPTY: Self = Self {
+        hash: 0,
+        len: 0,
+        bytes: [0; SHORT_CACHE_MAX],
+        value: None,
+    };
 }
 
 /// Revives a string the collector marked dead but has not swept yet.
@@ -250,6 +271,52 @@ impl StringTable {
             slots: vec![StringSlot::EMPTY; bucket_count * 2],
             bucket_count,
             count: 0,
+            short_cache: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn find_short_cache(&self, hash: u32, data: &[u8]) -> Option<GcRef<LuaString>> {
+        if data.len() > SHORT_CACHE_MAX || self.short_cache.is_empty() {
+            return None;
+        }
+        let slot = &self.short_cache[(hash as usize) & (SHORT_CACHE_SLOTS - 1)];
+        let r = slot.value?;
+        if slot.hash != hash
+            || slot.len as usize != data.len()
+            || !bytes_equal(&slot.bytes[..data.len()], data)
+        {
+            return None;
+        }
+        Some(r)
+    }
+
+    #[inline]
+    fn store_short_cache(&mut self, hash: u32, data: &[u8], value: GcRef<LuaString>) {
+        if data.len() > SHORT_CACHE_MAX {
+            return;
+        }
+        if self.short_cache.is_empty() {
+            self.short_cache = vec![ShortCacheSlot::EMPTY; SHORT_CACHE_SLOTS];
+        }
+        let slot = &mut self.short_cache[(hash as usize) & (SHORT_CACHE_SLOTS - 1)];
+        slot.hash = hash;
+        slot.len = data.len() as u32;
+        slot.bytes[..data.len()].copy_from_slice(data);
+        slot.value = Some(value);
+    }
+
+    #[inline]
+    fn store_short_cache_arena(
+        &mut self,
+        hash: u32,
+        arena: &Arena<LuaString>,
+        value: GcRef<LuaString>,
+    ) {
+        if let Some(string) = arena.get(value)
+            && string.data.len() <= SHORT_CACHE_MAX
+        {
+            self.store_short_cache(hash, &string.data, value);
         }
     }
 
@@ -285,6 +352,12 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
+        if let Some(r) = self.find_short_cache(hash, data)
+            && arena.color(r).is_some()
+        {
+            resurrect_if_dead(arena, r, current_white);
+            return r;
+        }
         let mask = self.slots.len() - 1;
         let mut index = (hash as usize) & mask;
         loop {
@@ -297,6 +370,7 @@ impl StringTable {
                 && bytes_equal(&s.data, data)
             {
                 resurrect_if_dead(arena, r, current_white);
+                self.store_short_cache(hash, data, r);
                 return r;
             }
             index = (index + 1) & mask;
@@ -311,6 +385,7 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
+        self.store_short_cache(hash, data, r);
         r
     }
 
@@ -325,6 +400,12 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
+        if let Some(r) = self.find_short_cache(hash, &data)
+            && arena.color(r).is_some()
+        {
+            resurrect_if_dead(arena, r, current_white);
+            return r;
+        }
         let mask = self.slots.len() - 1;
         let mut index = (hash as usize) & mask;
         loop {
@@ -337,6 +418,7 @@ impl StringTable {
                 && bytes_equal(&s.data, &data)
             {
                 resurrect_if_dead(arena, r, current_white);
+                self.store_short_cache(hash, &data, r);
                 return r;
             }
             index = (index + 1) & mask;
@@ -351,6 +433,7 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
+        self.store_short_cache_arena(hash, arena, r);
         r
     }
 
@@ -371,33 +454,54 @@ impl StringTable {
             let s = arena.get(source)?;
             lua_hash(&s.data[start..end])
         };
-        let found = {
+        let cached = {
+            let data = &arena.get(source)?.data[start..end];
+            self.find_short_cache(hash, data)
+        };
+        if let Some(r) = cached
+            && arena.color(r).is_some()
+        {
+            resurrect_if_dead(arena, r, current_white);
+            return Some(r);
+        }
+        let (found, insert_index) = {
             let data = &arena.get(source)?.data[start..end];
             let mask = self.slots.len() - 1;
             let mut index = (hash as usize) & mask;
             loop {
                 let slot = &self.slots[index];
                 let Some(r) = slot.entry else {
-                    break None;
+                    break (None, index);
                 };
                 if slot.hash == hash
                     && let Some(s) = arena.get(r)
                     && bytes_equal(&s.data, data)
                 {
-                    break Some(r);
+                    break (Some(r), index);
                 }
                 index = (index + 1) & mask;
             }
         };
         if let Some(r) = found {
             resurrect_if_dead(arena, r, current_white);
+            self.store_short_cache_arena(hash, arena, r);
             return Some(r);
         }
         let bytes = {
             let s = arena.get(source)?;
             s.data[start..end].to_vec()
         };
-        Some(self.intern_hashed_owned(bytes, hash, arena, current_white))
+        let r = arena.alloc(LuaString::from_vec(bytes, hash), current_white);
+        self.slots[insert_index] = StringSlot {
+            hash,
+            entry: Some(r),
+        };
+        self.count += 1;
+        if self.count > self.bucket_count {
+            self.grow(arena);
+        }
+        self.store_short_cache_arena(hash, arena, r);
+        Some(r)
     }
 
     /// Returns the number of interned strings.
