@@ -246,11 +246,12 @@ impl StringSlot {
 /// bucket count is half the physical slot count, keeping the load factor at
 /// or below 0.5 and preserving the existing growth and shrink thresholds.
 pub struct StringTable {
-    substring_cache: [Option<(GcRef<LuaString>, usize, usize, GcRef<LuaString>)>; 64],
+    substring_cache: [Option<(GcRef<LuaString>, usize, usize, GcRef<LuaString>, Color, u64)>; 64],
     slots: Vec<StringSlot>,
     bucket_count: usize,
     count: usize,
     short_cache: Vec<ShortCacheSet>,
+    cache_epoch: u64,
 }
 
 const SHORT_CACHE_SETS: usize = 8192;
@@ -263,6 +264,8 @@ struct ShortCacheSlot {
     len: u32,
     bytes: [u8; SHORT_CACHE_MAX],
     value: Option<GcRef<LuaString>>,
+    white: Color,
+    epoch: u64,
 }
 
 impl ShortCacheSlot {
@@ -271,6 +274,8 @@ impl ShortCacheSlot {
         len: 0,
         bytes: [0; SHORT_CACHE_MAX],
         value: None,
+        white: Color::White0,
+        epoch: 0,
     };
 }
 
@@ -311,6 +316,7 @@ impl StringTable {
             count: 0,
             short_cache: Vec::new(),
             substring_cache: [None; 64],
+            cache_epoch: 0,
         }
     }
 
@@ -320,27 +326,53 @@ impl StringTable {
     }
 
     #[inline]
-    fn find_short_cache(&self, hash: u32, data: &[u8]) -> Option<GcRef<LuaString>> {
+    fn find_short_cache(
+        &mut self,
+        hash: u32,
+        data: &[u8],
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
         if data.len() > SHORT_CACHE_MAX || self.short_cache.is_empty() {
             return None;
         }
-        let set = &self.short_cache[Self::short_cache_set(hash)];
-        for slot in &set.slots {
+        let epoch = self.cache_epoch;
+        let set = &mut self.short_cache[Self::short_cache_set(hash)];
+        for slot in &mut set.slots {
             let Some(r) = slot.value else {
                 continue;
             };
-            if slot.hash == hash
-                && slot.len as usize == data.len()
-                && bytes_equal(&slot.bytes[..data.len()], data)
+            if slot.hash != hash
+                || slot.len as usize != data.len()
+                || !bytes_equal(&slot.bytes[..data.len()], data)
             {
+                continue;
+            }
+            if slot.epoch == epoch && slot.white == current_white {
                 return Some(r);
             }
+            let Some(color) = arena.color(r) else {
+                slot.value = None;
+                continue;
+            };
+            if color == current_white.other_white() {
+                arena.set_color(r, current_white);
+            }
+            slot.white = current_white;
+            slot.epoch = epoch;
+            return Some(r);
         }
         None
     }
 
     #[inline]
-    fn store_short_cache(&mut self, hash: u32, data: &[u8], value: GcRef<LuaString>) {
+    fn store_short_cache(
+        &mut self,
+        hash: u32,
+        data: &[u8],
+        value: GcRef<LuaString>,
+        current_white: Color,
+    ) {
         if data.len() > SHORT_CACHE_MAX {
             return;
         }
@@ -362,6 +394,8 @@ impl StringTable {
         slot.len = data.len() as u32;
         slot.bytes[..data.len()].copy_from_slice(data);
         slot.value = Some(value);
+        slot.white = current_white;
+        slot.epoch = self.cache_epoch;
     }
 
     #[inline]
@@ -370,11 +404,12 @@ impl StringTable {
         hash: u32,
         arena: &Arena<LuaString>,
         value: GcRef<LuaString>,
+        current_white: Color,
     ) {
         if let Some(string) = arena.get(value)
             && string.data().len() <= SHORT_CACHE_MAX
         {
-            self.store_short_cache(hash, string.data(), value);
+            self.store_short_cache(hash, string.data(), value, current_white);
         }
     }
 
@@ -388,19 +423,10 @@ impl StringTable {
         slots[index] = slot;
     }
 
-    /// Marks cached substrings and short strings as GC roots.
+    /// Records a GC white flip so cache entries revalidate lazily.
     #[inline]
-    pub fn mark_short_cache(&self, arena: &mut Arena<LuaString>) {
-        for set in &self.short_cache {
-            for slot in &set.slots {
-                if let Some(r) = slot.value {
-                    arena.mark_white_unfrozen(r, Color::Black);
-                }
-            }
-        }
-        for &(_, _, _, result) in self.substring_cache.iter().flatten() {
-            arena.mark_white_unfrozen(result, Color::Black);
-        }
+    pub fn on_white_flip(&mut self) {
+        self.cache_epoch = self.cache_epoch.wrapping_add(1);
     }
 
     #[inline]
@@ -430,7 +456,7 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        if let Some(r) = self.find_short_cache(hash, data) {
+        if let Some(r) = self.find_short_cache(hash, data, arena, current_white) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -445,7 +471,7 @@ impl StringTable {
                 && bytes_equal(s.data(), data)
             {
                 resurrect_if_dead(arena, r, current_white);
-                self.store_short_cache(hash, data, r);
+                self.store_short_cache(hash, data, r, current_white);
                 return r;
             }
             index = (index + 1) & mask;
@@ -460,7 +486,7 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
-        self.store_short_cache(hash, data, r);
+        self.store_short_cache(hash, data, r, current_white);
         r
     }
 
@@ -475,7 +501,7 @@ impl StringTable {
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
-        if let Some(r) = self.find_short_cache(hash, &data) {
+        if let Some(r) = self.find_short_cache(hash, &data, arena, current_white) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -490,7 +516,7 @@ impl StringTable {
                 && bytes_equal(s.data(), &data)
             {
                 resurrect_if_dead(arena, r, current_white);
-                self.store_short_cache(hash, &data, r);
+                self.store_short_cache(hash, &data, r, current_white);
                 return r;
             }
             index = (index + 1) & mask;
@@ -505,7 +531,7 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
-        self.store_short_cache_arena(hash, arena, r);
+        self.store_short_cache_arena(hash, arena, r, current_white);
         r
     }
 
@@ -523,21 +549,43 @@ impl StringTable {
             return None;
         }
         let cache_slot = Self::substring_slot(source, start, end);
-        if let Some((key_source, key_start, key_end, result)) = self.substring_cache[cache_slot]
+        let cache_epoch = self.cache_epoch;
+        if let Some((key_source, key_start, key_end, result, white, epoch)) =
+            self.substring_cache[cache_slot]
             && key_source == source
             && key_start == start
             && key_end == end
         {
-            return Some(result);
+            if epoch == cache_epoch && white == current_white {
+                return Some(result);
+            }
+            if let Some(color) = arena.color(result) {
+                if color == current_white.other_white() {
+                    arena.set_color(result, current_white);
+                }
+                self.substring_cache[cache_slot] =
+                    Some((source, start, end, result, current_white, cache_epoch));
+                return Some(result);
+            }
+            self.substring_cache[cache_slot] = None;
         }
-        let (hash, cached) = {
+        let mut short_buf = [0u8; SHORT_CACHE_MAX];
+        let (hash, len) = {
             let s = arena.get(source)?;
             let data = &s.data()[start..end];
-            let hash = lua_hash(data);
-            (hash, self.find_short_cache(hash, data))
+            if data.len() <= SHORT_CACHE_MAX {
+                short_buf[..data.len()].copy_from_slice(data);
+            }
+            (lua_hash(data), data.len())
+        };
+        let cached = if len <= SHORT_CACHE_MAX {
+            self.find_short_cache(hash, &short_buf[..len], arena, current_white)
+        } else {
+            None
         };
         if let Some(r) = cached {
-            self.substring_cache[cache_slot] = Some((source, start, end, r));
+            self.substring_cache[cache_slot] =
+                Some((source, start, end, r, current_white, cache_epoch));
             return Some(r);
         }
         let (found, insert_index) = {
@@ -553,7 +601,7 @@ impl StringTable {
                     && let Some(s) = arena.get(r)
                     && bytes_equal(s.data(), data)
                 {
-                    self.store_short_cache(hash, data, r);
+                    self.store_short_cache(hash, data, r, current_white);
                     break (Some(r), index);
                 }
                 index = (index + 1) & mask;
@@ -561,7 +609,8 @@ impl StringTable {
         };
         if let Some(r) = found {
             resurrect_if_dead(arena, r, current_white);
-            self.substring_cache[cache_slot] = Some((source, start, end, r));
+            self.substring_cache[cache_slot] =
+                Some((source, start, end, r, current_white, cache_epoch));
             return Some(r);
         }
         let string = {
@@ -577,8 +626,9 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
-        self.store_short_cache_arena(hash, arena, r);
-        self.substring_cache[cache_slot] = Some((source, start, end, r));
+        self.store_short_cache_arena(hash, arena, r, current_white);
+        self.substring_cache[cache_slot] =
+            Some((source, start, end, r, current_white, cache_epoch));
         Some(r)
     }
 
@@ -956,20 +1006,20 @@ mod tests {
     }
 
     #[test]
-    fn short_cache_roots_survive_the_string_sweep() {
+    fn short_cache_revalidates_after_white_flip() {
         let mut arena = Arena::new();
         let mut table = StringTable::new();
         let hash = lua_hash(b"reused");
         let cached = table.intern_hashed(b"reused", hash, &mut arena, Color::White0);
 
-        table.mark_short_cache(&mut arena);
-        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
-        assert_eq!(freed, 0);
+        table.on_white_flip();
         let rehitted = table.intern_hashed(b"reused", hash, &mut arena, Color::White1);
         assert_eq!(rehitted, cached);
         assert_eq!(arena.color(rehitted), Some(Color::White1));
+        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
+        assert_eq!(freed, 0);
         assert_eq!(
-            arena.get(rehitted).expect("rooted string survives").data(),
+            arena.get(rehitted).expect("revived string survives").data(),
             b"reused"
         );
     }

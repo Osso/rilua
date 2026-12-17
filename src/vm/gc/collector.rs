@@ -821,11 +821,11 @@ impl Gc {
         // Mark tmudata entries as reachable (they must survive sweep).
         self.mark_tmudata();
         self.propagate_all();
-        self.strings.mark_short_cache(&mut self.string_arena);
 
         // Flip whites: current becomes the new allocation color, old white
         // (now `other_white()`) marks objects that were not reached.
         self.current_white = self.current_white.other_white();
+        self.strings.on_white_flip();
 
         // Clear weak tables (uses the new other_white to identify dead objects).
         self.clear_weak_tables();
