@@ -50,11 +50,32 @@ fn leaf_empty(_state: &mut LuaState) -> rilua::LuaResult<u32> {
     Ok(0)
 }
 
+fn leaf_counter(state: &mut LuaState) -> rilua::LuaResult<u32> {
+    let control = state.stack_get(state.base + 1);
+    let Val::Num(next) = control else {
+        return Ok(0);
+    };
+    if next >= 3.0 {
+        return Ok(0);
+    }
+    let secure = state_is_secure(state);
+    let origin = stack_taint_origin(state).unwrap_or("nil").to_owned();
+    let label = state
+        .gc
+        .intern_string(format!("secure={secure}|origin={origin}").as_bytes());
+    let key = Val::Num(next + 1.0);
+    emit_value(state, 0, key);
+    emit_value(state, 1, Val::Str(label));
+    Ok(2)
+}
+
 fn new_probe_state(slow: bool) -> Lua {
     let mut lua = Lua::new().expect("failed to create Lua state");
     register_table_security(&mut lua).expect("register table security");
     LuaApiMut::register_leaf_function(&mut lua, "leaffn", leaf_probe)
         .expect("register leaf function");
+    LuaApiMut::register_leaf_function(&mut lua, "iterfn", leaf_counter)
+        .expect("register leaf iterator");
     lua.exec(
         r#"
         debug.settaintmode(true)
@@ -189,6 +210,39 @@ proptest! {
             let fast_leaf = observe_leaf(&mut fast);
             let slow_leaf = observe_leaf(&mut slow);
             prop_assert_eq!(fast_leaf, slow_leaf);
+        }
+    }
+
+    #[test]
+    fn prop_tfor_leaf_fast_matches_hooked_slow(
+        stamps in prop::collection::vec(0u8..4, 0..12),
+        caller_tainted in any::<bool>(),
+    ) {
+        let mut fast = new_probe_state(false);
+        let mut slow = new_probe_state(true);
+        for mode in stamps {
+            mutate_stamp(&mut fast, "iterfn", mode);
+            mutate_stamp(&mut slow, "iterfn", mode);
+            let setup = format!(
+                r#"
+                local function run()
+                    local out = {{}}
+                    for k, v in iterfn, 0, 0 do
+                        out[#out + 1] = tostring(k) .. ':' .. tostring(v)
+                    end
+                    return table.concat(out, ',')
+                end
+                if {caller_tainted} then
+                    debug.setobjecttaint(run, 'CallerOwner')
+                end
+                _out = run()
+                "#
+            );
+            fast.exec(&setup).expect("fast tfor script");
+            slow.exec(&setup).expect("slow tfor script");
+            let fast_out = fast.global::<String>("_out").expect("fast tfor output");
+            let slow_out = slow.global::<String>("_out").expect("slow tfor output");
+            prop_assert_eq!(fast_out, slow_out);
         }
     }
 

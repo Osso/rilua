@@ -721,7 +721,11 @@ impl LuaState {
             Some(Closure::Rust(rust)) => (rust.func, rust.leaf),
             _ => return Ok(FastRustCall::NotHandled),
         };
-        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
+        let closure_taint = if crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref) {
+            None
+        } else {
+            crate::stdlib::taint::closure_taint_loaded(self, closure_ref)
+        };
         if leaf && self.allows_leaf_call() && closure_taint.is_none() {
             return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
                 FastRustCall::Handled
@@ -779,9 +783,9 @@ impl LuaState {
             Some(Closure::Rust(rust)) if rust.leaf => rust.func,
             _ => return None,
         };
-        crate::stdlib::taint::closure_taint_loaded(self, closure_ref)
-            .is_none()
-            .then_some(func)
+        let clean = crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref)
+            || crate::stdlib::taint::closure_taint_loaded(self, closure_ref).is_none();
+        clean.then_some(func)
     }
 
     #[inline(always)]
@@ -996,7 +1000,13 @@ impl LuaState {
 
         let closure_taint = match taint_override {
             Some(taint) => taint,
-            None => crate::stdlib::taint::closure_taint(self, closure_ref),
+            None => {
+                if crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref) {
+                    None
+                } else {
+                    crate::stdlib::taint::closure_taint(self, closure_ref)
+                }
+            }
         };
         let closure = self
             .gc
@@ -1365,6 +1375,33 @@ fn runtime_error_simple(message: &str) -> LuaError {
 // Main execute loop
 // ---------------------------------------------------------------------------
 
+/// Reads the active Lua closure's current environment after a call.
+#[inline(always)]
+fn current_lua_env(state: &LuaState, closure_ref: GcRef<Closure>) -> Option<GcRef<Table>> {
+    match state.gc.closures.get(closure_ref) {
+        Some(Closure::Lua(lcl)) => Some(lcl.env),
+        _ => None,
+    }
+}
+
+/// Runs one generic-for iterator call, preserving the caller frame on return.
+#[inline(always)]
+fn call_tfor_once(state: &mut LuaState, ra: usize, cb: usize, c: i32) -> LuaResult<()> {
+    state.check_stack_overflow()?;
+    if state.try_leaf_tfor(ra, cb, c)? {
+        return Ok(());
+    }
+    state.setup_tfor_arguments(ra, cb);
+    state.top = cb + 3;
+    if !matches!(state.try_fast_rust_call(cb, c)?, FastRustCall::NotHandled) {
+        return Ok(());
+    }
+    match state.precall(cb, c)? {
+        CallResult::Lua => execute(state),
+        CallResult::Rust => Ok(()),
+    }
+}
+
 /// Executes the current Lua function in the given state.
 ///
 /// Assumes a Lua closure has been set up via `precall` and the current
@@ -1402,7 +1439,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
             return Err(runtime_error_simple("not a function"));
         };
 
-        let (proto, env) = {
+        let (proto, mut env) = {
             let cl = state
                 .gc
                 .closures
@@ -2249,21 +2286,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     state.call_stack[state.ci].saved_pc = pc;
                     let c = instr.c() as i32;
                     state.call_depth += 1;
-                    let tfor_result = (|| {
-                        state.check_stack_overflow()?;
-                        if state.try_leaf_tfor(ra, cb, c)? {
-                            return Ok(());
-                        }
-                        state.setup_tfor_arguments(ra, cb);
-                        state.top = cb + 3;
-                        if !matches!(state.try_fast_rust_call(cb, c)?, FastRustCall::NotHandled) {
-                            return Ok(());
-                        }
-                        match state.precall(cb, c)? {
-                            CallResult::Lua => execute(state),
-                            CallResult::Rust => Ok(()),
-                        }
-                    })();
+                    let tfor_result = call_tfor_once(state, ra, cb, c);
                     state.call_depth -= 1;
                     tfor_result?;
 
@@ -2304,6 +2327,11 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                             if c != 0 {
                                 state.top = frame_top;
                             }
+                            base = state.base;
+                            if let Some(refreshed) = current_lua_env(state, closure_ref) {
+                                env = refreshed;
+                                continue;
+                            }
                             break;
                         }
                     }
@@ -2314,19 +2342,23 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                             // loop to re-read the new frame's proto/base.
                             // This matches PUC-Rio's `goto reentry` pattern.
                             nexeccalls += 1;
+                            break;
                         }
                         CallResult::Rust => {
                             // Rust function already completed in precall.
-                            // Restore top for fixed results.
+                            // Restore top for fixed results, then refresh the
+                            // environment in place when the frame is unchanged.
                             if c != 0 {
                                 state.top = frame_top;
                             }
-                            // Break to outer loop to re-read env -- Rust
-                            // functions like module() can change the running
-                            // closure's environment via setfenv.
+                            base = state.base;
+                            if let Some(refreshed) = current_lua_env(state, closure_ref) {
+                                env = refreshed;
+                                continue;
+                            }
+                            break;
                         }
                     }
-                    break;
                 }
 
                 OpCode::TailCall => {
@@ -3591,6 +3623,32 @@ mod tests {
             lua.global::<String>("_observedEnvMarker")
                 .expect("observed env marker"),
             "new"
+        );
+    }
+
+    #[test]
+    fn rust_call_refreshes_environment_after_framed_rust_function() {
+        let mut lua = crate::Lua::new().expect("failed to create Lua state");
+        lua.exec(
+            r#"
+            debug.settaintmode(true)
+            marker = 'old'
+            local f
+            f = function()
+                local env = setmetatable({ marker = 'new' }, { __index = _G })
+                debug.setfenv(f, env)
+                return marker, issecure(), debug.getstacktaint()
+            end
+            debug.setobjecttaint(f, 'Owner')
+            local a, b, c = f()
+            _observed = table.concat({ tostring(a), tostring(b), tostring(c) }, '|')
+            "#,
+        )
+        .expect("framed Rust environment refresh script should execute");
+        assert_eq!(
+            lua.global::<String>("_observed")
+                .expect("observed env and taint"),
+            "new|false|Owner"
         );
     }
 

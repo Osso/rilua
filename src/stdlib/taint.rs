@@ -200,6 +200,19 @@ pub fn get_closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Optio
     closure_taint_loaded(state, closure)
 }
 
+/// Whether a live closure's cached stamp is current and clean.
+///
+/// Returns false when the cache misses or the closure is tainted; callers
+/// then take the full lookup path to recover the stamp name.
+#[inline(always)]
+pub(crate) fn closure_taint_cached_clean(state: &LuaState, closure: GcRef<Closure>) -> bool {
+    let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
+    let Some(entry) = &state.closure_taint_cache[slot] else {
+        return false;
+    };
+    entry.closure == closure && entry.taint.is_none() && closure_taint_entry_current(state, entry)
+}
+
 /// Read a stamp for a closure already confirmed live by the caller.
 #[inline]
 pub(crate) fn closure_taint_loaded(
