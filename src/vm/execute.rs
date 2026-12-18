@@ -1402,6 +1402,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
         // Cache values from current frame.
         let ci_func = state.call_stack[state.ci].func;
         let mut base = state.base;
+        let frame_top = state.call_stack[state.ci].top;
 
         // Get the current closure and proto.
         let Val::Function(closure_ref) = state.stack_get(ci_func) else {
@@ -2269,7 +2270,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     tfor_result?;
 
                     // Restore top to frame top.
-                    state.top = state.call_stack[state.ci].top;
+                    state.top = frame_top;
 
                     // Check: if R(A+3) is not nil, continue loop.
                     let result_base = ra + 3;
@@ -2303,13 +2304,13 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                         FastRustCall::NotHandled => {}
                         FastRustCall::LeafHandled => {
                             if c != 0 {
-                                state.top = state.call_stack[state.ci].top;
+                                state.top = frame_top;
                             }
                             continue;
                         }
                         FastRustCall::FramedHandled => {
                             if c != 0 {
-                                state.top = state.call_stack[state.ci].top;
+                                state.top = frame_top;
                             }
                             break;
                         }
@@ -2326,7 +2327,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                             // Rust function already completed in precall.
                             // Restore top for fixed results.
                             if c != 0 {
-                                state.top = state.call_stack[state.ci].top;
+                                state.top = frame_top;
                             }
                             // Break to outer loop to re-read env -- Rust
                             // functions like module() can change the running
@@ -2581,7 +2582,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
 
                     if n == 0 {
                         n = state.top - ra - 1;
-                        state.top = state.call_stack[state.ci].top;
+                        state.top = frame_top;
                     }
                     if c == 0 {
                         // Next instruction contains the real C value.
