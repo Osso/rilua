@@ -958,9 +958,15 @@ pub fn lua_pairs(state: &mut LuaState) -> LuaResult<u32> {
         .tables
         .get(state.global)
         .map_or(Val::Nil, |t| t.get_str(next_key, &state.gc.string_arena));
-    state.push(next_fn);
-    state.push(table_val);
-    state.push(Val::Nil);
+    if state.in_leaf_call() {
+        state.leaf_result(0, next_fn);
+        state.leaf_result(1, table_val);
+        state.leaf_result(2, Val::Nil);
+    } else {
+        state.push(next_fn);
+        state.push(table_val);
+        state.push(Val::Nil);
+    }
     Ok(3)
 }
 

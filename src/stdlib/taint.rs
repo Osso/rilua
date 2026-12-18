@@ -918,6 +918,9 @@ mod tests {
             r#"
             local function tainted()
                 _leaf, _secure, _origin = leafprobe()
+                local t = { marker = 1 }
+                local iter, state, init = pairs(t)
+                _pairsOk = iter == next and state == t and init == nil
             end
             debug.setobjecttaint(tainted, 'LeafCaller')
             tainted()
@@ -931,9 +934,11 @@ mod tests {
         let origin: String = lua.global("_origin").expect("taint origin");
         let after_secure: bool = lua.global("_afterSecure").expect("after secure flag");
         let after_origin: Option<String> = lua.global("_afterOrigin").expect("after origin");
+        let pairs_ok: bool = lua.global("_pairsOk").expect("pairs result");
         assert!(in_leaf, "tainted caller should still use the leaf path");
         assert!(!secure);
         assert_eq!(origin, "LeafCaller");
+        assert!(pairs_ok);
         assert!(after_secure, "caller frame taint ends with the call");
         assert_eq!(after_origin, None);
     }

@@ -166,7 +166,7 @@ fn open_base_lib(state: &mut LuaState) -> LuaResult<()> {
     register_global_fn(state, "select", base::lua_select)?;
     register_global_fn(state, "unpack", base::lua_unpack)?;
     register_global_fn(state, "next", base::lua_next)?;
-    register_global_fn(state, "pairs", base::lua_pairs)?;
+    register_leaf_global_fn(state, "pairs", base::lua_pairs)?;
     register_global_fn(state, "ipairs", base::lua_ipairs)?;
     register_global_fn(state, "loadstring", base::lua_loadstring)?;
     register_global_fn(state, "loadfile", base::lua_loadfile)?;
@@ -451,7 +451,13 @@ fn open_debug_lib(state: &mut LuaState) -> LuaResult<()> {
 /// in the global table.
 fn register_global_fn(state: &mut LuaState, name: &str, func: RustFn) -> LuaResult<()> {
     let global = state.global;
-    register_table_fn(state, global, name, func)
+    register_table_fn_with_leaf(state, global, name, func, false)
+}
+
+/// Same as [`register_global_fn`], marking the function leaf-eligible.
+fn register_leaf_global_fn(state: &mut LuaState, name: &str, func: RustFn) -> LuaResult<()> {
+    let global = state.global;
+    register_table_fn_with_leaf(state, global, name, func, true)
 }
 
 /// Creates a `RustClosure` and sets it in an arbitrary table.
@@ -461,7 +467,21 @@ fn register_table_fn(
     name: &str,
     func: RustFn,
 ) -> LuaResult<()> {
-    let closure = Closure::Rust(RustClosure::new(func, name));
+    register_table_fn_with_leaf(state, table_ref, name, func, false)
+}
+
+fn register_table_fn_with_leaf(
+    state: &mut LuaState,
+    table_ref: GcRef<Table>,
+    name: &str,
+    func: RustFn,
+    leaf: bool,
+) -> LuaResult<()> {
+    let closure = Closure::Rust(if leaf {
+        RustClosure::new_leaf(func, name)
+    } else {
+        RustClosure::new(func, name)
+    });
     let closure_ref = state.gc.alloc_closure(closure);
 
     let key_ref = state.gc.intern_string(name.as_bytes());
