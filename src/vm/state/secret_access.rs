@@ -86,9 +86,13 @@ impl LuaState {
     }
 
     /// Whether a leaf Rust call preserves frame-visible security state.
+    ///
+    /// Leaf closures run with the caller's frame active, so a tainted caller
+    /// remains visible to stack-wide taint checks. Leaf closures must return
+    /// `LEAF_FALLBACK_RESULT` when they need distinct frame taint behavior.
     #[inline(always)]
     pub(crate) fn allows_leaf_call(&self) -> bool {
-        self.secret_access_contexts.is_none() && self.call_stack[self.ci].taint.is_none()
+        self.secret_access_contexts.is_none()
     }
 
     /// Prune frames unwound directly by pcall/host APIs before a slot is reused.

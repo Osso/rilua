@@ -895,6 +895,49 @@ mod tests {
         assert_eq!(state.stack_get(result_start), Val::Bool(true));
     }
 
+    fn leaf_taint_probe(state: &mut LuaState) -> LuaResult<u32> {
+        let in_leaf = state.in_leaf_call();
+        let secure = crate::api::state_is_secure(state);
+        let origin = crate::api::stack_taint_origin(state).map(str::to_owned);
+        state.leaf_result(0, Val::Bool(in_leaf));
+        state.leaf_result(1, Val::Bool(secure));
+        let origin_val = match origin {
+            Some(origin) => Val::Str(state.gc.intern_string(origin.as_bytes())),
+            None => Val::Nil,
+        };
+        state.leaf_result(2, origin_val);
+        Ok(3)
+    }
+
+    #[test]
+    fn leaf_fast_path_runs_under_taint_with_stack_wide_taint_visible() {
+        let mut lua = Lua::new().expect("failed to create Lua state");
+        LuaApiMut::register_leaf_function(&mut lua, "leafprobe", leaf_taint_probe)
+            .expect("register leaf probe");
+        lua.exec(
+            r#"
+            local function tainted()
+                _leaf, _secure, _origin = leafprobe()
+            end
+            debug.setobjecttaint(tainted, 'LeafCaller')
+            tainted()
+            _afterSecure, _afterOrigin = issecure(), debug.getstacktaint()
+            "#,
+        )
+        .expect("leaf taint script should execute");
+
+        let in_leaf: bool = lua.global("_leaf").expect("leaf flag");
+        let secure: bool = lua.global("_secure").expect("secure flag");
+        let origin: String = lua.global("_origin").expect("taint origin");
+        let after_secure: bool = lua.global("_afterSecure").expect("after secure flag");
+        let after_origin: Option<String> = lua.global("_afterOrigin").expect("after origin");
+        assert!(in_leaf, "tainted caller should still use the leaf path");
+        assert!(!secure);
+        assert_eq!(origin, "LeafCaller");
+        assert!(after_secure, "caller frame taint ends with the call");
+        assert_eq!(after_origin, None);
+    }
+
     fn call_secure_with_explicit_taint(state: &mut LuaState) -> LuaResult<u32> {
         let func_idx = state.base;
         call_with_stack_taint(state, func_idx, LUA_MULTRET, None)?;

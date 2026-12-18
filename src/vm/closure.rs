@@ -210,10 +210,12 @@ pub struct RustClosure {
     /// Matches PUC-Rio's `CClosure.env`.
     pub env: Option<GcRef<Table>>,
     /// Whether the VM may call this function without allocating a CallInfo
-    /// frame when the caller and closure are both untainted and no hooks or
-    /// secret-access contexts are active. Marked functions must write results
-    /// through `LuaState::leaf_result` when `in_leaf_call()` is true and return
-    /// `LEAF_FALLBACK_RESULT` to request the ordinary framed call.
+    /// frame when no hooks or secret-access contexts are active. Marked
+    /// functions run with the caller's frame active, so they must not rely on
+    /// a fresh frame's taint state; they must write results through
+    /// `LuaState::leaf_result` when `in_leaf_call()` is true and return
+    /// `LEAF_FALLBACK_RESULT` whenever an operation needs the ordinary framed
+    /// call (for example table-taint propagation).
     pub leaf: bool,
 }
 
