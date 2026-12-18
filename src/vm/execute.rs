@@ -244,35 +244,44 @@ fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> b
         return false;
     };
     let slot = (key_ref.index() as usize) & 7;
-    if let Some((value, index_table, has_taint)) = string_method_cached(state, mt, key_ref, slot) {
-        if has_taint {
-            propagate_slot_read_taint(state, index_table, key);
+    let tainted = match state.string_method_cache[slot].as_ref() {
+        Some(entry)
+            if entry.key == key_ref
+                && entry.metatable == mt
+                && state.gc.tables.get(mt).map(Table::version) == Some(entry.metatable_version) =>
+        {
+            match state.gc.tables.get(entry.index_table) {
+                Some(index)
+                    if index.version() == entry.index_version && index.security_flags() == 0 =>
+                {
+                    if index.has_slot_taint() {
+                        Some((entry.value, entry.index_table))
+                    } else {
+                        let stack = &mut state.stack;
+                        if result_reg >= stack.len() {
+                            stack.resize(result_reg + 1, Val::Nil);
+                        }
+                        stack[result_reg] = entry.value;
+                        return true;
+                    }
+                }
+                _ => None,
+            }
         }
-        state.stack_set(result_reg, value);
-        return true;
+        _ => None,
+    };
+    match tainted {
+        Some((value, index_table)) => {
+            propagate_slot_read_taint(state, index_table, key);
+            let stack = &mut state.stack;
+            if result_reg >= stack.len() {
+                stack.resize(result_reg + 1, Val::Nil);
+            }
+            stack[result_reg] = value;
+            true
+        }
+        None => string_method_miss(state, mt, key_ref, slot, result_reg),
     }
-    string_method_miss(state, mt, key_ref, slot, result_reg)
-}
-
-#[inline(always)]
-fn string_method_cached(
-    state: &LuaState,
-    mt: GcRef<Table>,
-    key_ref: GcRef<LuaString>,
-    slot: usize,
-) -> Option<(Val, GcRef<Table>, bool)> {
-    let entry = state.string_method_cache[slot]?;
-    if entry.key != key_ref || entry.metatable != mt {
-        return None;
-    }
-    if state.gc.tables.get(mt).map(Table::version) != Some(entry.metatable_version) {
-        return None;
-    }
-    let index = state.gc.tables.get(entry.index_table)?;
-    if index.version() != entry.index_version || index.security_flags() != 0 {
-        return None;
-    }
-    Some((entry.value, entry.index_table, index.has_slot_taint()))
 }
 
 fn string_method_miss(
