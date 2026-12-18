@@ -329,7 +329,13 @@ impl StringTable {
     }
 
     #[inline(always)]
-    fn find_short_cache(&mut self, hash: u32, data: &[u8]) -> Option<GcRef<LuaString>> {
+    fn find_short_cache(
+        &mut self,
+        hash: u32,
+        data: &[u8],
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
         let len = data.len();
         if len > SHORT_CACHE_MAX || self.short_cache.is_empty() {
             return None;
@@ -337,12 +343,18 @@ impl StringTable {
         let epoch = self.cache_epoch;
         let set = &mut self.short_cache[Self::short_cache_set(hash)];
         let r = set.value?;
-        if set.epoch != epoch {
-            set.value = None;
-            return None;
-        }
         if set.hash != hash || set.len != len as u32 || !bytes_equal(&set.bytes[..len], data) {
             return None;
+        }
+        if set.epoch != epoch {
+            let Some(color) = arena.color(r) else {
+                set.value = None;
+                return None;
+            };
+            if color == current_white.other_white() {
+                arena.set_color(r, current_white);
+            }
+            set.epoch = epoch;
         }
         Some(r)
     }
@@ -477,7 +489,7 @@ impl StringTable {
         current_white: Color,
     ) -> GcRef<LuaString> {
         self.sync_cache_white(current_white);
-        if let Some(r) = self.find_short_cache(hash, data) {
+        if let Some(r) = self.find_short_cache(hash, data, arena, current_white) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -523,7 +535,7 @@ impl StringTable {
         current_white: Color,
     ) -> GcRef<LuaString> {
         self.sync_cache_white(current_white);
-        if let Some(r) = self.find_short_cache(hash, &data) {
+        if let Some(r) = self.find_short_cache(hash, &data, arena, current_white) {
             return r;
         }
         let mask = self.slots.len() - 1;
@@ -606,7 +618,7 @@ impl StringTable {
             (lua_hash(data), data.len())
         };
         let cached = if len <= SHORT_CACHE_MAX {
-            self.find_short_cache(hash, &short_buf[..len])
+            self.find_short_cache(hash, &short_buf[..len], arena, current_white)
         } else {
             None
         };
