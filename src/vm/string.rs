@@ -58,6 +58,7 @@ impl LuaString {
     ///
     /// This is an internal constructor. Use [`StringTable::intern`] for
     /// proper interning and deduplication.
+    #[inline(always)]
     pub(crate) fn new(data: &[u8], hash: u32) -> Self {
         let repr = if data.len() <= INLINE_STRING_MAX {
             let mut bytes = [0u8; INLINE_STRING_MAX];
@@ -392,7 +393,7 @@ impl StringTable {
 
     /// Probes the intern table for existing content and returns the match
     /// plus the insertion index when absent.
-    #[inline]
+    #[inline(always)]
     fn probe_interned_slot(
         &self,
         hash: u32,
@@ -608,41 +609,25 @@ impl StringTable {
             }
             self.substring_cache[cache_slot] = None;
         }
-        let mut short_buf = [0u8; SHORT_CACHE_MAX];
-        let (hash, len) = {
+        let hash = {
+            let s = arena.get(source)?;
+            lua_hash(&s.data()[start..end])
+        };
+        // Repeated slices of one source hit the substring cache above.
+        // Unique slices rarely hit the short-string cache, so probe the
+        // authoritative intern table directly instead of paying for a
+        // second random lookup before insertion.
+        let (found, insert_index) = {
             let s = arena.get(source)?;
             let data = &s.data()[start..end];
-            if data.len() <= SHORT_CACHE_MAX {
-                short_buf[..data.len()].copy_from_slice(data);
-            }
-            (lua_hash(data), data.len())
-        };
-        let cached = if len <= SHORT_CACHE_MAX {
-            self.find_short_cache(hash, &short_buf[..len], arena, current_white)
-        } else {
-            None
-        };
-        if let Some(r) = cached {
-            self.store_substring_cache(cache_slot, source, start, end, r);
-            return Some(r);
-        }
-        let (found, insert_index) = if len <= SHORT_CACHE_MAX {
-            self.probe_interned_slot(hash, &short_buf[..len], arena)
-        } else {
-            let data = &arena.get(source)?.data()[start..end];
             self.probe_interned_slot(hash, data, arena)
         };
         if let Some(r) = found {
             resurrect_if_dead(arena, r, current_white);
-            if len <= SHORT_CACHE_MAX {
-                self.store_short_cache(hash, &short_buf[..len], r);
-            }
             self.store_substring_cache(cache_slot, source, start, end, r);
             return Some(r);
         }
-        let string = if len <= SHORT_CACHE_MAX {
-            LuaString::new(&short_buf[..len], hash)
-        } else {
+        let string = {
             let s = arena.get(source)?;
             LuaString::new(&s.data()[start..end], hash)
         };
@@ -654,9 +639,6 @@ impl StringTable {
         self.count += 1;
         if self.count > self.bucket_count {
             self.grow(arena);
-        }
-        if len <= SHORT_CACHE_MAX {
-            self.store_short_cache(hash, &short_buf[..len], r);
         }
         self.store_substring_cache(cache_slot, source, start, end, r);
         Some(r)

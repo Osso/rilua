@@ -239,7 +239,7 @@ pub(crate) fn closure_taint_loaded(
     taint
 }
 
-#[inline]
+#[inline(always)]
 fn closure_taint_entry_current(state: &LuaState, entry: &ClosureTaintCacheEntry) -> bool {
     state
         .gc
