@@ -1453,11 +1453,12 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
             }
         };
 
+        let code = proto.code.as_slice();
         let mut pc = state.call_stack[state.ci].saved_pc;
 
         // Inner dispatch loop for this frame.
         loop {
-            if pc >= proto.code.len() {
+            if pc >= code.len() {
                 return Err(runtime_error(&proto, pc, "bytecode overrun"));
             }
 
@@ -1466,7 +1467,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
             // After this, pc points one past the instruction being executed,
             // matching PUC-Rio's convention where pcRel(pc, p) = (pc - code) - 1
             // gives the current instruction's index.
-            let instr = Instruction::from_raw(proto.code[pc]);
+            let instr = Instruction::from_raw(code[pc]);
             pc += 1;
 
             // Interrupt check: abort if the embedder's signal handler set the flag.
@@ -2300,7 +2301,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                         // Save control variable: R(A+2) = R(A+3)
                         state.stack[ra + 2] = control;
                         // Jump back.
-                        let jump_instr = Instruction::from_raw(proto.code[pc]);
+                        let jump_instr = Instruction::from_raw(code[pc]);
                         pc = ((pc as i64) + i64::from(jump_instr.sbx())) as usize;
                     }
                     pc += 1;
