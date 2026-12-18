@@ -187,7 +187,10 @@ impl Trace for Userdata {
 /// All Lua values fit in this enum. Value types are stored inline (nil,
 /// boolean, number). Reference types store a [`GcRef`] into the
 /// appropriate GC arena. `Val` is `Copy` (16 bytes on 64-bit: 8 bytes
-/// for the largest variant + 8 bytes tag/padding).
+/// for the largest variant + 8 bytes tag/padding). `repr(u64)` keeps the
+/// payload at a fixed aligned offset so hot stack copies avoid split
+/// unaligned field copies.
+#[repr(u64)]
 #[derive(Clone, Copy)]
 pub enum Val {
     /// The nil value.
