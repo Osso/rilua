@@ -277,18 +277,31 @@ const SHORT_CACHE_MAX: usize = 32;
 #[derive(Clone, Copy)]
 struct ShortCacheKey {
     hash: u32,
-    len: u32,
     value: Option<GcRef<LuaString>>,
-    epoch: u64,
+    epoch_len: u64,
 }
 
 impl ShortCacheKey {
     const EMPTY: Self = Self {
         hash: 0,
-        len: 0,
         value: None,
-        epoch: 0,
+        epoch_len: 0,
     };
+
+    #[inline(always)]
+    fn len(self) -> usize {
+        (self.epoch_len & 63) as usize
+    }
+
+    #[inline(always)]
+    fn epoch(self) -> u64 {
+        self.epoch_len >> 6
+    }
+
+    #[inline(always)]
+    fn set_epoch_len(&mut self, epoch: u64, len: usize) {
+        self.epoch_len = (epoch << 6) | (len as u64);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -360,13 +373,10 @@ impl StringTable {
             let Some(r) = key.value else {
                 continue;
             };
-            if key.hash != hash
-                || key.len as usize != len
-                || !bytes_equal(&bytes[index][..len], data)
-            {
+            if key.hash != hash || key.len() != len || !bytes_equal(&bytes[index][..len], data) {
                 continue;
             }
-            if key.epoch != epoch {
+            if key.epoch() != epoch {
                 let Some(color) = arena.color(r) else {
                     key.value = None;
                     continue;
@@ -374,7 +384,7 @@ impl StringTable {
                 if color == current_white.other_white() {
                     arena.set_color(r, current_white);
                 }
-                key.epoch = epoch;
+                key.set_epoch_len(epoch, len);
             }
             return Some(r);
         }
@@ -402,9 +412,8 @@ impl StringTable {
         };
         let key = &mut set.keys[key_index];
         key.hash = hash;
-        key.len = len as u32;
         key.value = Some(value);
-        key.epoch = self.cache_epoch;
+        key.set_epoch_len(self.cache_epoch, len);
         set.bytes[key_index][..len].copy_from_slice(data);
     }
 

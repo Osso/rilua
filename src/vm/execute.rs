@@ -229,8 +229,8 @@ fn try_plain_table_get_ref(
 #[inline(always)]
 fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_reg: usize) -> bool {
     match table_val {
-        Val::Table(table_ref) => try_plain_table_get_ref(state, table_ref, key, result_reg),
         Val::Str(_) => try_string_method_get(state, key, result_reg),
+        Val::Table(table_ref) => try_plain_table_get_ref(state, table_ref, key, result_reg),
         _ => false,
     }
 }
@@ -1758,7 +1758,12 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     // R(A+1) := R(B) -- save table for method call
                     state.stack_set(ra + 1, table_val);
                     let key = rk(&state.stack, base, &proto.constants, instr.c());
-                    if !try_plain_table_get(state, table_val, key, ra) {
+                    let handled = if matches!(table_val, Val::Str(_)) {
+                        try_string_method_get(state, key, ra)
+                    } else {
+                        try_plain_table_get(state, table_val, key, ra)
+                    };
+                    if !handled {
                         state.call_stack[state.ci].saved_pc = pc;
                         vm_gettable(
                             state,
