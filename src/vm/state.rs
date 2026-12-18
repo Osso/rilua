@@ -957,6 +957,17 @@ impl LuaState {
         self.stack[index] = value;
     }
 
+    /// Writes two contiguous leaf call results with one stack bounds check.
+    #[inline(always)]
+    pub fn leaf_result_two(&mut self, first: Val, second: Val) {
+        let index = self.leaf_result_base;
+        if index + 1 >= self.stack.len() {
+            self.stack.resize(index + 2, Val::Nil);
+        }
+        self.stack[index] = first;
+        self.stack[index + 1] = second;
+    }
+
     /// Returns whether the current table lookup originated from a syntactic
     /// global-load opcode.
     #[must_use]
