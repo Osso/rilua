@@ -818,7 +818,7 @@ pub struct LuaState {
     pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
 
     /// Sequential `next` raw cursor cache, validated against table version.
-    pub table_next_cache: Option<(GcRef<Table>, u32, Val, u64)>,
+    pub table_next_cache: [Option<(GcRef<Table>, u32, Val, u64)>; 8],
 
     /// True while a leaf-eligible Rust function runs without a CallInfo frame.
     pub(crate) leaf_call: bool,
@@ -926,7 +926,7 @@ impl LuaState {
             string_method_cache: [None; 8],
             leaf_call: false,
             leaf_result_base: 0,
-            table_next_cache: None,
+            table_next_cache: [None; 8],
             app_data: None,
         }
     }

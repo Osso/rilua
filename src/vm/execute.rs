@@ -244,66 +244,78 @@ fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> b
         return false;
     };
     let slot = (key_ref.index() as usize) & 7;
-    if let Some(entry) = state.string_method_cache[slot]
-        && entry.key == key_ref
-        && entry.metatable == mt
-    {
-        let mt_version = state.gc.tables.get(mt).map(Table::version);
-        let index_info = state
-            .gc
-            .tables
-            .get(entry.index_table)
-            .map(|t| (t.version(), t.security_flags(), t.has_slot_taint()));
-        if mt_version == Some(entry.metatable_version)
-            && let Some((version, flags, has_taint)) = index_info
-            && version == entry.index_version
-            && flags == 0
-            && !crate::table_security::table_wraps_contents(state, entry.index_table)
-        {
-            if has_taint {
-                propagate_slot_read_taint(state, entry.index_table, key);
-            }
-            state.stack_set(result_reg, entry.value);
-            return true;
+    if let Some((value, index_table, has_taint)) = string_method_cached(state, mt, key_ref, slot) {
+        if has_taint {
+            propagate_slot_read_taint(state, index_table, key);
         }
+        state.stack_set(result_reg, value);
+        return true;
     }
-    let Some(index_key) = state.gc.tm_names[TMS::Index as usize] else {
-        return false;
-    };
-    let Some(mt_table) = state.gc.tables.get(mt) else {
-        return false;
-    };
-    let metatable_version = mt_table.version();
-    let Val::Table(index_table) = mt_table.get_str(index_key, &state.gc.string_arena) else {
-        return false;
-    };
-    let Some((index_version, flags, has_taint)) = state
-        .gc
-        .tables
-        .get(index_table)
-        .map(|t| (t.version(), t.security_flags(), t.has_slot_taint()))
-    else {
-        return false;
-    };
-    if flags != 0 || crate::table_security::table_wraps_contents(state, index_table) {
-        return false;
+    string_method_miss(state, mt, key_ref, slot, result_reg)
+}
+
+#[inline(always)]
+fn string_method_cached(
+    state: &LuaState,
+    mt: GcRef<Table>,
+    key_ref: GcRef<LuaString>,
+    slot: usize,
+) -> Option<(Val, GcRef<Table>, bool)> {
+    let entry = state.string_method_cache[slot]?;
+    if entry.key != key_ref || entry.metatable != mt {
+        return None;
     }
+    if state.gc.tables.get(mt).map(Table::version) != Some(entry.metatable_version) {
+        return None;
+    }
+    let index = state.gc.tables.get(entry.index_table)?;
+    if index.version() != entry.index_version || index.security_flags() != 0 {
+        return None;
+    }
+    Some((entry.value, entry.index_table, index.has_slot_taint()))
+}
+
+fn string_method_miss(
+    state: &mut LuaState,
+    mt: GcRef<Table>,
+    key_ref: GcRef<LuaString>,
+    slot: usize,
+    result_reg: usize,
+) -> bool {
+    let (metatable_version, index_table) = {
+        let Some(index_key) = state.gc.tm_names[TMS::Index as usize] else {
+            return false;
+        };
+        let Some(mt_table) = state.gc.tables.get(mt) else {
+            return false;
+        };
+        let metatable_version = mt_table.version();
+        let Val::Table(index_table) = mt_table.get_str(index_key, &state.gc.string_arena) else {
+            return false;
+        };
+        (metatable_version, index_table)
+    };
     let Some(hash) = state.gc.string_arena.get(key_ref).map(LuaString::hash) else {
         return false;
     };
-    let Some(value) = state
-        .gc
-        .tables
-        .get(index_table)
-        .map(|t| t.get_str_hashed(key_ref, hash))
-    else {
-        return false;
+    let (index_version, has_taint, value) = {
+        let Some(index) = state.gc.tables.get(index_table) else {
+            return false;
+        };
+        if index.security_flags() != 0 {
+            return false;
+        }
+        (
+            index.version(),
+            index.has_slot_taint(),
+            index.get_str_hashed(key_ref, hash),
+        )
     };
     if value.is_nil() {
         return false;
     }
     if has_taint {
-        propagate_slot_read_taint(state, index_table, key);
+        propagate_slot_read_taint(state, index_table, Val::Str(key_ref));
     }
     state.string_method_cache[slot] = Some(StringMethodCacheEntry {
         key: key_ref,
