@@ -203,6 +203,12 @@ pub fn lua_hash(data: &[u8]) -> u32 {
     let len = data.len();
     let mut h = len as u32;
     let step = (len >> 5) + 1;
+    if step == 1 {
+        for &byte in data.iter().rev() {
+            h ^= (h << 5).wrapping_add(h >> 2).wrapping_add(u32::from(byte));
+        }
+        return h;
+    }
     let mut l1 = len;
     while l1 >= step {
         h ^= (h << 5)
@@ -264,8 +270,8 @@ pub struct StringTable {
     cache_white: Option<Color>,
 }
 
-const SHORT_CACHE_SETS: usize = 32768;
-const SHORT_CACHE_BITS: u32 = 15;
+const SHORT_CACHE_SETS: usize = 65536;
+const SHORT_CACHE_BITS: u32 = 16;
 const SHORT_CACHE_MAX: usize = 32;
 
 #[derive(Clone, Copy)]

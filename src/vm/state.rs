@@ -1028,7 +1028,7 @@ impl LuaState {
     /// Returns the value at the given absolute stack index.
     ///
     /// Returns `Val::Nil` if the index is out of bounds.
-    #[inline]
+    #[inline(always)]
     pub fn stack_get(&self, idx: usize) -> Val {
         if idx < self.stack.len() {
             self.stack[idx]
@@ -1041,12 +1041,18 @@ impl LuaState {
     ///
     /// Grows the stack with nil values if the index is beyond current
     /// capacity.
-    #[inline]
+    #[inline(always)]
     pub fn stack_set(&mut self, idx: usize, val: Val) {
         if idx >= self.stack.len() {
-            self.stack.resize(idx + 1, Val::Nil);
+            self.grow_stack(idx + 1);
         }
         self.stack[idx] = val;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_stack(&mut self, needed: usize) {
+        self.stack.resize(needed, Val::Nil);
     }
 
     /// Ensures at least `n` free slots above `top`.
