@@ -757,6 +757,7 @@ impl StringTable {
                 count += 1;
             } else {
                 removed = true;
+                self.invalidate_short_cache_ref(slot.hash, entry);
             }
         }
         if removed {
@@ -1241,6 +1242,24 @@ mod tests {
             b"hello"
         );
         assert_eq!(table.count(), 1);
+    }
+
+    #[test]
+    fn retain_rejects_live_short_entry_and_intern_allocates_fresh() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let hash = lua_hash(b"hello");
+
+        let old = table.intern_hashed(b"hello", hash, &mut arena, Color::White0);
+        table.retain(|_| false);
+        let fresh = table.intern_hashed(b"hello", hash, &mut arena, Color::White0);
+
+        assert_ne!(fresh, old, "retain-rejected handle must stay rejected");
+        assert_eq!(table.count(), 1);
+        assert_eq!(
+            arena.get(fresh).expect("fresh short string is live").data(),
+            b"hello"
+        );
     }
 
     #[test]

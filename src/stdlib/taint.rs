@@ -170,23 +170,12 @@ pub fn set_closure_taint(
     if state.gc.closures.get(closure).is_none() {
         return Err(runtime_error("closure has been collected"));
     }
-    if taint.is_some()
-        && let Some(crate::vm::closure::Closure::Rust(rust)) = state.gc.closures.get_mut(closure)
-    {
-        rust.leaf = false;
-    }
     let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
     if state.closure_taint_cache[slot]
         .as_ref()
         .is_some_and(|entry| entry.closure == closure)
     {
         state.closure_taint_cache[slot] = None;
-    }
-    if taint.is_some() {
-        let leaf_slot = closure.index() as usize & (state.leaf_call_cache.len() - 1);
-        if state.leaf_call_cache[leaf_slot].is_some_and(|(cached, _)| cached == closure) {
-            state.leaf_call_cache[leaf_slot] = None;
-        }
     }
     let table = get_or_create_closure_taint_table(state)?;
     let value = taint.map_or(Val::Nil, |name| {
@@ -913,6 +902,134 @@ mod tests {
         };
         state.leaf_result(2, origin_val);
         Ok(3)
+    }
+
+    #[test]
+    fn leaf_dispatch_rejects_directly_written_and_replaced_closure_stamps() {
+        let mut lua = Lua::new().expect("failed to create Lua state");
+        crate::table_security::register_table_security(&mut lua).expect("register table security");
+        lua.exec(
+            r#"
+            debug.settaintmode(true)
+            local t, p, registry = {}, pairs, debug.getregistry()
+            settablesecurity(t, 0)
+            _warmClean = pcall(p, t)
+            registry.__closure_taint = { [p] = 'Owner' }
+            _warmStamped, _warmError = pcall(p, t)
+            registry.__closure_taint = { [p] = 'ReplacementOwner' }
+            _replacedStamped, _replacedError = pcall(p, t)
+            "#,
+        )
+        .expect("warm stamp script should execute");
+        assert!(lua.global::<bool>("_warmClean").expect("warm clean result"));
+        assert!(
+            !lua.global::<bool>("_warmStamped")
+                .expect("warm stamped result")
+        );
+        assert!(
+            lua.global::<bool>("_replacedStamped")
+                .expect("replaced stamped result")
+                == false
+        );
+
+        let mut cold = Lua::new().expect("failed to create cold Lua state");
+        crate::table_security::register_table_security(&mut cold)
+            .expect("register cold table security");
+        cold.exec(
+            r#"
+            debug.settaintmode(true)
+            local t, p, registry = {}, pairs, debug.getregistry()
+            settablesecurity(t, 0)
+            registry.__closure_taint = { [p] = 'ColdOwner' }
+            _coldStamped, _coldError = pcall(p, t)
+            "#,
+        )
+        .expect("cold stamp script should execute");
+        assert!(
+            !cold
+                .global::<bool>("_coldStamped")
+                .expect("cold stamped result")
+        );
+    }
+
+    fn leaf_secure_iterator(state: &mut LuaState) -> LuaResult<u32> {
+        let secure = Val::Bool(crate::api::state_is_secure(state));
+        if state.in_leaf_call() {
+            state.leaf_result(0, secure);
+        } else {
+            state.push(secure);
+        }
+        Ok(1)
+    }
+
+    #[test]
+    fn leaf_iterator_dispatch_rejects_direct_closure_stamp() {
+        let mut lua = Lua::new().expect("failed to create Lua state");
+        LuaApiMut::register_leaf_function(&mut lua, "leafiter", leaf_secure_iterator)
+            .expect("register leaf iterator");
+        lua.exec(
+            r#"
+            debug.settaintmode(true)
+            _iterClean = true
+            for secure in leafiter do
+                _iterClean = secure
+                break
+            end
+            debug.getregistry().__closure_taint = { [leafiter] = 'Owner' }
+            for secure in leafiter do
+                _iterStamped = secure
+                break
+            end
+            "#,
+        )
+        .expect("leaf iterator script should execute");
+        assert!(
+            lua.global::<bool>("_iterClean")
+                .expect("clean iterator result"),
+            "clean iterator should use the leaf path"
+        );
+        assert!(
+            !lua.global::<bool>("_iterStamped")
+                .expect("stamped iterator result"),
+            "stamped iterator must run with its closure stamp"
+        );
+    }
+
+    fn empty_rust_function(_state: &mut LuaState) -> LuaResult<u32> {
+        Ok(0)
+    }
+
+    #[test]
+    fn leaf_dispatch_reads_replaced_rust_closure_function_pointer() {
+        let mut lua = Lua::new().expect("failed to create Lua state");
+        lua.exec(
+            r#"
+            _firstIsNext = (pairs({}) == next)
+            _observed = pairs({})
+            "#,
+        )
+        .expect("initial pairs script should execute");
+        let Val::Function(handle) = lua.get_global_val("pairs") else {
+            panic!("pairs is not a function");
+        };
+        let rust = match lua.state_mut().gc.closures.get_mut(handle) {
+            Some(Closure::Rust(rust)) => rust,
+            _ => panic!("pairs closure is not a Rust function"),
+        };
+        rust.func = empty_rust_function;
+        lua.exec("_observedAfterReplace = pairs({})")
+            .expect("replaced pairs script should execute");
+        assert!(
+            lua.global::<bool>("_firstIsNext")
+                .expect("first pairs result"),
+            "original pairs should return next"
+        );
+        assert_eq!(
+            lua.global::<Option<String>>("_observedAfterReplace")
+                .expect("post-replacement result"),
+            None,
+            "replaced zero-result function must not return next"
+        );
     }
 
     #[test]

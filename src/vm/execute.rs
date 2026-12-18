@@ -570,10 +570,8 @@ pub enum CallResult {
 enum FastRustCall {
     /// The ordinary call path must handle the call.
     NotHandled,
-    /// A leaf call completed without a frame; the current frame can continue.
-    LeafHandled,
-    /// A framed Rust call completed; re-enter to refresh the frame environment.
-    FramedHandled,
+    /// A Rust call completed; re-enter to refresh the frame environment.
+    Handled,
 }
 
 impl LuaState {
@@ -719,33 +717,20 @@ impl LuaState {
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
             return Ok(FastRustCall::NotHandled);
         };
-        let leaf_allowed = self.allows_leaf_call();
-        let slot = closure_ref.index() as usize & (self.leaf_call_cache.len() - 1);
-        if leaf_allowed
-            && let Some((cached, func)) = self.leaf_call_cache[slot]
-            && cached == closure_ref
-        {
-            return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
-                FastRustCall::LeafHandled
-            } else {
-                FastRustCall::NotHandled
-            });
-        }
         let (func, leaf) = match self.gc.closures.get(closure_ref) {
             Some(Closure::Rust(rust)) => (rust.func, rust.leaf),
             _ => return Ok(FastRustCall::NotHandled),
         };
-        if leaf && leaf_allowed {
-            self.leaf_call_cache[slot] = Some((closure_ref, func));
+        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
+        if leaf && self.allows_leaf_call() && closure_taint.is_none() {
             return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
-                FastRustCall::LeafHandled
+                FastRustCall::Handled
             } else {
                 FastRustCall::NotHandled
             });
         }
-        let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
         self.call_framed_rust(func_idx, func, num_results, closure_taint)?;
-        Ok(FastRustCall::FramedHandled)
+        Ok(FastRustCall::Handled)
     }
 
     #[inline(always)]
@@ -779,25 +764,6 @@ impl LuaState {
     }
 
     #[inline(always)]
-    fn leaf_rust_function(
-        &mut self,
-        closure_ref: GcRef<Closure>,
-    ) -> Option<crate::vm::closure::RustFn> {
-        let slot = closure_ref.index() as usize & (self.leaf_call_cache.len() - 1);
-        if let Some((cached, func)) = self.leaf_call_cache[slot]
-            && cached == closure_ref
-        {
-            return Some(func);
-        }
-        let func = match self.gc.closures.get(closure_ref) {
-            Some(Closure::Rust(rust)) if rust.leaf => rust.func,
-            _ => return None,
-        };
-        self.leaf_call_cache[slot] = Some((closure_ref, func));
-        Some(func)
-    }
-
-    #[inline(always)]
     fn lookup_leaf_rust(&mut self, func_idx: usize) -> Option<crate::vm::closure::RustFn> {
         if self.ci_overflow
             || self.ci + 1 >= MAXCALLS
@@ -809,7 +775,13 @@ impl LuaState {
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
             return None;
         };
-        self.leaf_rust_function(closure_ref)
+        let func = match self.gc.closures.get(closure_ref) {
+            Some(Closure::Rust(rust)) if rust.leaf => rust.func,
+            _ => return None,
+        };
+        crate::stdlib::taint::closure_taint_loaded(self, closure_ref)
+            .is_none()
+            .then_some(func)
     }
 
     #[inline(always)]
@@ -2328,13 +2300,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
 
                     match state.try_fast_rust_call(ra, num_results)? {
                         FastRustCall::NotHandled => {}
-                        FastRustCall::LeafHandled => {
-                            if c != 0 {
-                                state.top = frame_top;
-                            }
-                            continue;
-                        }
-                        FastRustCall::FramedHandled => {
+                        FastRustCall::Handled => {
                             if c != 0 {
                                 state.top = frame_top;
                             }
@@ -2703,6 +2669,7 @@ fn write_setlist_array_values(
 )]
 mod tests {
     use super::*;
+    use crate::api::LuaApiMut;
     use crate::vm::closure::RustClosure;
     use crate::vm::gc::arena::GcRef;
     use crate::vm::instructions::{Instruction, OpCode, rk_as_k};
@@ -3599,6 +3566,32 @@ mod tests {
         assert_eq!(fb2int(1), 1);
         assert_eq!(fb2int(7), 7); // exponent 0
         assert_eq!(fb2int(8), 8); // exponent 1: (0+8) << 0 = 8
+    }
+
+    #[test]
+    fn leaf_call_refreshes_environment_changed_during_argument_evaluation() {
+        let mut lua = crate::Lua::new().expect("failed to create Lua state");
+        lua.exec(
+            r#"
+            marker = 'old'
+            local f, p = nil, pairs
+            local t = setmetatable({}, { __index = function()
+                debug.setfenv(f, { marker = 'new' })
+                return {}
+            end })
+            f = function()
+                p(t.missing)
+                return marker
+            end
+            _observedEnvMarker = f()
+            "#,
+        )
+        .expect("environment refresh script should execute");
+        assert_eq!(
+            lua.global::<String>("_observedEnvMarker")
+                .expect("observed env marker"),
+            "new"
+        );
     }
 
     // ----- Helper tests -----
