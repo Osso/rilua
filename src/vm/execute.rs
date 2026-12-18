@@ -187,7 +187,7 @@ fn resolve_plain_table_key(key: Val, gc: &Gc) -> PlainTableKey {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn try_plain_table_get_ref(
     state: &mut LuaState,
     table_ref: GcRef<Table>,
@@ -226,7 +226,7 @@ fn try_plain_table_get_ref(
     true
 }
 
-#[inline]
+#[inline(always)]
 fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_reg: usize) -> bool {
     match table_val {
         Val::Table(table_ref) => try_plain_table_get_ref(state, table_ref, key, result_reg),
@@ -235,6 +235,7 @@ fn try_plain_table_get(state: &mut LuaState, table_val: Val, key: Val, result_re
     }
 }
 
+#[inline(always)]
 fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> bool {
     let Val::Str(key_ref) = key else {
         return false;
@@ -697,11 +698,24 @@ impl LuaState {
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
             return Ok(FastRustCall::NotHandled);
         };
+        let leaf_allowed = self.allows_leaf_call();
+        let slot = closure_ref.index() as usize & (self.leaf_call_cache.len() - 1);
+        if leaf_allowed
+            && let Some((cached, func)) = self.leaf_call_cache[slot]
+            && cached == closure_ref
+        {
+            return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
+                FastRustCall::LeafHandled
+            } else {
+                FastRustCall::NotHandled
+            });
+        }
         let (func, leaf) = match self.gc.closures.get(closure_ref) {
-            Some(Closure::Rust(rust_closure)) => (rust_closure.func, rust_closure.leaf),
+            Some(Closure::Rust(rust)) => (rust.func, rust.leaf),
             _ => return Ok(FastRustCall::NotHandled),
         };
-        if leaf && self.allows_leaf_call() {
+        if leaf && leaf_allowed {
+            self.leaf_call_cache[slot] = Some((closure_ref, func));
             return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
                 FastRustCall::LeafHandled
             } else {
@@ -744,6 +758,25 @@ impl LuaState {
     }
 
     #[inline(always)]
+    fn leaf_rust_function(
+        &mut self,
+        closure_ref: GcRef<Closure>,
+    ) -> Option<crate::vm::closure::RustFn> {
+        let slot = closure_ref.index() as usize & (self.leaf_call_cache.len() - 1);
+        if let Some((cached, func)) = self.leaf_call_cache[slot]
+            && cached == closure_ref
+        {
+            return Some(func);
+        }
+        let func = match self.gc.closures.get(closure_ref) {
+            Some(Closure::Rust(rust)) if rust.leaf => rust.func,
+            _ => return None,
+        };
+        self.leaf_call_cache[slot] = Some((closure_ref, func));
+        Some(func)
+    }
+
+    #[inline(always)]
     fn lookup_leaf_rust(&mut self, func_idx: usize) -> Option<crate::vm::closure::RustFn> {
         if self.ci_overflow
             || self.ci + 1 >= MAXCALLS
@@ -755,10 +788,7 @@ impl LuaState {
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
             return None;
         };
-        let Some(Closure::Rust(rust)) = self.gc.closures.get(closure_ref) else {
-            return None;
-        };
-        rust.leaf.then_some(rust.func)
+        self.leaf_rust_function(closure_ref)
     }
 
     #[inline(always)]
@@ -800,7 +830,13 @@ impl LuaState {
             self.top = saved_top;
             return Ok(false);
         }
-        self.finish_leaf_results(cb, n_results, num_results);
+        let wanted = num_results as usize;
+        if (n_results as usize) < wanted {
+            self.ensure_stack_len(cb + wanted);
+            for offset in n_results as usize..wanted {
+                self.stack[cb + offset] = Val::Nil;
+            }
+        }
         Ok(true)
     }
 

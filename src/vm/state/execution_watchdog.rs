@@ -148,36 +148,29 @@ impl LuaState {
     }
 
     /// Poll active watchdog and bucket limits after each VM dispatch step.
+    #[inline(always)]
     pub(crate) fn poll_execution_watchdog(&mut self) -> LuaResult<()> {
-        self.poll_deadline_watchdog()?;
-        self.poll_script_bucket_throttle()
-    }
-
-    fn poll_deadline_watchdog(&mut self) -> LuaResult<()> {
-        let Some(watchdog) = self.instruction_budgets.watchdog.as_mut() else {
-            return Ok(());
-        };
-        watchdog.dispatches_remaining -= 1;
-        if watchdog.dispatches_remaining != 0 {
-            return Ok(());
+        if let Some(watchdog) = self.instruction_budgets.watchdog.as_mut() {
+            watchdog.dispatches_remaining -= 1;
+            if watchdog.dispatches_remaining == 0 {
+                watchdog.dispatches_remaining = watchdog.dispatch_interval;
+                if Instant::now() >= watchdog.deadline {
+                    return Err(runtime_error("script ran too long"));
+                }
+            }
         }
-        watchdog.dispatches_remaining = watchdog.dispatch_interval;
-        if Instant::now() >= watchdog.deadline {
-            return Err(runtime_error("script ran too long"));
+        let mut charge_bucket = false;
+        if let Some(throttle) = self.instruction_budgets.throttle.as_mut() {
+            throttle.dispatches_remaining -= 1;
+            if throttle.dispatches_remaining == 0 {
+                throttle.dispatches_remaining = throttle.dispatch_interval;
+                charge_bucket = true;
+            }
+        }
+        if charge_bucket {
+            self.charge_script_bucket_throttle()?;
         }
         Ok(())
-    }
-
-    fn poll_script_bucket_throttle(&mut self) -> LuaResult<()> {
-        let Some(throttle) = self.instruction_budgets.throttle.as_mut() else {
-            return Ok(());
-        };
-        throttle.dispatches_remaining -= 1;
-        if throttle.dispatches_remaining != 0 {
-            return Ok(());
-        }
-        throttle.dispatches_remaining = throttle.dispatch_interval;
-        self.charge_script_bucket_throttle()
     }
 
     fn charge_script_bucket_throttle(&mut self) -> LuaResult<()> {

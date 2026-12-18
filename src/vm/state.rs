@@ -29,7 +29,7 @@ mod environment_transfer;
 pub use environment_transfer::EnvironmentTransferHook;
 
 use super::callinfo::{CallInfo, LUA_MULTRET};
-use super::closure::{Closure, Upvalue};
+use super::closure::{Closure, RustFn, Upvalue};
 use super::gc::Color;
 use super::gc::arena::{Arena, GcRef};
 use super::gc::trace::Trace;
@@ -278,7 +278,7 @@ impl Gc {
     }
 
     /// Interns a slice of an interned string, avoiding a copy on a hit.
-    #[inline]
+    #[inline(always)]
     pub fn intern_string_subslice(
         &mut self,
         source: GcRef<LuaString>,
@@ -811,6 +811,9 @@ pub struct LuaState {
     /// leave a stale stamp visible.
     pub(crate) closure_taint_cache: [Option<ClosureTaintCacheEntry>; 8],
 
+    /// Direct-mapped cache of leaf-eligible Rust closure resolutions.
+    pub(crate) leaf_call_cache: [Option<(GcRef<Closure>, RustFn)>; 8],
+
     /// Direct-mapped cache of string method lookups through `__index`.
     pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
 
@@ -919,6 +922,7 @@ impl LuaState {
             secret_access_contexts: None,
             has_secret_contents_policy: false,
             closure_taint_cache: std::array::from_fn(|_| None),
+            leaf_call_cache: [None; 8],
             string_method_cache: [None; 8],
             leaf_call: false,
             leaf_result_base: 0,

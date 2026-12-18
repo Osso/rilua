@@ -446,7 +446,7 @@ impl Table {
 
     /// Returns the first occupied hash node at or after `start` as
     /// `(index, key, value)`.
-    #[inline]
+    #[inline(always)]
     pub fn next_hash_from(&self, start: u32) -> Option<(u32, Val, Val)> {
         let mut index = start as usize;
         while index < self.nodes.len() {

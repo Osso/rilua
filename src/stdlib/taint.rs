@@ -182,6 +182,12 @@ pub fn set_closure_taint(
     {
         state.closure_taint_cache[slot] = None;
     }
+    if taint.is_some() {
+        let leaf_slot = closure.index() as usize & (state.leaf_call_cache.len() - 1);
+        if state.leaf_call_cache[leaf_slot].is_some_and(|(cached, _)| cached == closure) {
+            state.leaf_call_cache[leaf_slot] = None;
+        }
+    }
     let table = get_or_create_closure_taint_table(state)?;
     let value = taint.map_or(Val::Nil, |name| {
         Val::Str(state.gc.intern_string(name.as_bytes()))

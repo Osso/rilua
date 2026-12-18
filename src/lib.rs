@@ -85,6 +85,7 @@ pub fn clear_interrupted() {
 ///
 /// Returns `true` if the flag was set, and atomically clears it.
 /// The clear-on-read avoids repeated interrupts from a single Ctrl+C.
+#[inline(always)]
 pub(crate) fn check_interrupted() -> bool {
     // Fast path: a relaxed load (mov on x86, ldr on ARM) costs ~1 cycle.
     // Only pay for the store on the rare true path.
