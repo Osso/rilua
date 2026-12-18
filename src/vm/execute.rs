@@ -544,6 +544,16 @@ pub enum CallResult {
     Rust,
 }
 
+/// Result of the fast Rust-call path.
+enum FastRustCall {
+    /// The ordinary call path must handle the call.
+    NotHandled,
+    /// A leaf call completed without a frame; the current frame can continue.
+    LeafHandled,
+    /// A framed Rust call completed; re-enter to refresh the frame environment.
+    FramedHandled,
+}
+
 impl LuaState {
     #[inline(always)]
     fn ensure_stack_len(&mut self, needed: usize) {
@@ -675,28 +685,32 @@ impl LuaState {
 
     /// Fast Rust-function call path for ordinary CALL and generic-for
     /// iterators when no debug hooks are active and the call depth fits
-    /// the normal CI budget. Returns `Ok(false)` when the generic path
-    /// must handle the call.
+    /// the normal CI budget. `NotHandled` requests the generic path.
     #[inline(always)]
-    fn try_fast_rust_call(&mut self, func_idx: usize, num_results: i32) -> LuaResult<bool> {
+    fn try_fast_rust_call(&mut self, func_idx: usize, num_results: i32) -> LuaResult<FastRustCall> {
         if self.ci_overflow
             || self.ci + 1 >= MAXCALLS
             || self.hook.hook_mask & (MASK_CALL | MASK_RET) != 0
         {
-            return Ok(false);
+            return Ok(FastRustCall::NotHandled);
         }
         let Val::Function(closure_ref) = self.stack_get(func_idx) else {
-            return Ok(false);
+            return Ok(FastRustCall::NotHandled);
         };
         let (func, leaf) = match self.gc.closures.get(closure_ref) {
             Some(Closure::Rust(rust_closure)) => (rust_closure.func, rust_closure.leaf),
-            _ => return Ok(false),
+            _ => return Ok(FastRustCall::NotHandled),
         };
         if leaf && self.allows_leaf_call() {
-            return self.call_leaf_rust(func_idx, func, num_results);
+            return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
+                FastRustCall::LeafHandled
+            } else {
+                FastRustCall::NotHandled
+            });
         }
         let closure_taint = crate::stdlib::taint::closure_taint_loaded(self, closure_ref);
-        self.call_framed_rust(func_idx, func, num_results, closure_taint)
+        self.call_framed_rust(func_idx, func, num_results, closure_taint)?;
+        Ok(FastRustCall::FramedHandled)
     }
 
     #[inline(always)]
@@ -2207,7 +2221,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                         }
                         state.setup_tfor_arguments(ra, cb);
                         state.top = cb + 3;
-                        if state.try_fast_rust_call(cb, c)? {
+                        if !matches!(state.try_fast_rust_call(cb, c)?, FastRustCall::NotHandled) {
                             return Ok(());
                         }
                         match state.precall(cb, c)? {
@@ -2249,11 +2263,20 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                     // Save our pc before the call.
                     state.call_stack[state.ci].saved_pc = pc;
 
-                    if state.try_fast_rust_call(ra, num_results)? {
-                        if c != 0 {
-                            state.top = state.call_stack[state.ci].top;
+                    match state.try_fast_rust_call(ra, num_results)? {
+                        FastRustCall::NotHandled => {}
+                        FastRustCall::LeafHandled => {
+                            if c != 0 {
+                                state.top = state.call_stack[state.ci].top;
+                            }
+                            continue;
                         }
-                        break;
+                        FastRustCall::FramedHandled => {
+                            if c != 0 {
+                                state.top = state.call_stack[state.ci].top;
+                            }
+                            break;
+                        }
                     }
                     match state.precall(ra, num_results)? {
                         CallResult::Lua => {

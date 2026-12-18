@@ -212,7 +212,8 @@ pub struct RustClosure {
     /// Whether the VM may call this function without allocating a CallInfo
     /// frame when no hooks or secret-access contexts are active. Marked
     /// functions run with the caller's frame active, so they must not rely on
-    /// a fresh frame's taint state; they must write results through
+    /// a fresh frame's taint state or change the active closure's environment;
+    /// they must write results through
     /// `LuaState::leaf_result` when `in_leaf_call()` is true and return
     /// `LEAF_FALLBACK_RESULT` whenever an operation needs the ordinary framed
     /// call (for example table-taint propagation).
