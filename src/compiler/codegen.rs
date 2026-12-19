@@ -2675,6 +2675,7 @@ fn compile_expr(compiler: &mut Compiler, expr: &super::ast::Expr) -> LuaResult<E
             table,
             method,
             args,
+            call_line,
             ..
         } => {
             let mut obj = compile_expr(compiler, table)?;
@@ -2682,14 +2683,19 @@ fn compile_expr(compiler: &mut Compiler, expr: &super::ast::Expr) -> LuaResult<E
             let k = compiler.string_constant(method.as_bytes())?;
             let mut key = ExprContext::new(ExprKind::K, k as i32);
             compiler.code_self(&mut obj, &mut key, line)?;
-            compile_funcargs(compiler, &mut obj, args, line)?;
+            compile_funcargs(compiler, &mut obj, args, line, *call_line)?;
             Ok(obj)
         }
 
-        Expr::Call { func, args, .. } => {
+        Expr::Call {
+            func,
+            args,
+            call_line,
+            ..
+        } => {
             let mut f = compile_expr(compiler, func)?;
             compiler.exp2nextreg(&mut f, line)?;
-            compile_funcargs(compiler, &mut f, args, line)?;
+            compile_funcargs(compiler, &mut f, args, line, *call_line)?;
             Ok(f)
         }
 
@@ -2714,6 +2720,7 @@ fn compile_funcargs(
     func: &mut ExprContext,
     args: &[super::ast::Expr],
     line: u32,
+    call_line: u32,
 ) -> LuaResult<()> {
     let base = func.info as u32;
 
@@ -2727,7 +2734,7 @@ fn compile_funcargs(
                 if e.kind == ExprKind::Call || e.kind == ExprKind::VarArg {
                     compiler.set_multret(&mut e);
                     // nparams = LUA_MULTRET
-                    let pc = compiler.emit_abc(OpCode::Call, base, 0, 2, line);
+                    let pc = compiler.emit_abc(OpCode::Call, base, 0, 2, call_line);
                     func.info = pc as i32;
                     func.kind = ExprKind::Call;
                     compiler.fs_mut().free_reg = (base + 1) as u8;
@@ -2739,7 +2746,7 @@ fn compile_funcargs(
     }
 
     let nparams = u32::from(compiler.fs().free_reg) - (base + 1);
-    let pc = compiler.emit_abc(OpCode::Call, base, nparams + 1, 2, line);
+    let pc = compiler.emit_abc(OpCode::Call, base, nparams + 1, 2, call_line);
     func.info = pc as i32;
     func.kind = ExprKind::Call;
     compiler.fs_mut().free_reg = (base + 1) as u8;
