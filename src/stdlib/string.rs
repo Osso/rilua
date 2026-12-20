@@ -4,7 +4,9 @@
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
+use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
+use crate::vm::string::LuaString;
 use crate::vm::value::{Userdata, Val};
 
 // ---------------------------------------------------------------------------
@@ -197,6 +199,50 @@ pub fn str_sub(state: &mut LuaState) -> LuaResult<u32> {
         state.push(Val::Str(r));
     }
     Ok(1)
+}
+
+/// Leaf-compatible `string.sub` for embedders that register leaf functions.
+pub fn str_sub_leaf(state: &mut LuaState) -> LuaResult<u32> {
+    if let Some(result) = intern_numeric_slice(state) {
+        let value = Val::Str(result);
+        if state.in_leaf_call() {
+            state.leaf_result(0, value);
+        } else {
+            state.push(value);
+        }
+        return Ok(1);
+    }
+    if state.in_leaf_call() {
+        return Ok(crate::LEAF_FALLBACK_RESULT);
+    }
+    str_sub(state)
+}
+
+#[inline]
+fn intern_numeric_slice(state: &mut LuaState) -> Option<GcRef<LuaString>> {
+    if nargs(state) < 2 {
+        return None;
+    }
+    let (Val::Str(source), Val::Num(first)) = (arg(state, 0), arg(state, 1)) else {
+        return None;
+    };
+    let len = state.gc.string_arena.get(source)?.len();
+    let last = match arg(state, 2) {
+        Val::Num(last) => posrelat(last as i64, len),
+        Val::Nil => len as i64,
+        _ => return None,
+    };
+    let start = posrelat(first as i64, len).max(1) as usize;
+    let end = last.clamp(0, len as i64) as usize;
+    if start == 1 && end == len {
+        return Some(source);
+    }
+    let (start, end) = if start <= end {
+        (start - 1, end)
+    } else {
+        (0, 0)
+    };
+    state.gc.intern_string_subslice(source, start, end)
 }
 
 // ---------------------------------------------------------------------------

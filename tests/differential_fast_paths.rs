@@ -69,6 +69,38 @@ fn leaf_counter(state: &mut LuaState) -> rilua::LuaResult<u32> {
     Ok(2)
 }
 
+#[test]
+fn substring_leaf_matches_native_values_and_errors() {
+    let mut lua = Lua::new().unwrap();
+    lua.register_leaf_function("leafsub", rilua::stdlib::string::str_sub_leaf)
+        .unwrap();
+    lua.exec(
+        r#"
+        local cases = {
+            {'a\000\255bc', 1, 3}, {'abc', -2, -1}, {'abc', 3, 1},
+            {'abc', 1}, {'abc', 1, nil}, {'abc', -100, 100},
+            {'abc', 1.8, 2.9}, {'abc', 0/0, math.huge}, {'abc', 1, -math.huge},
+            {1234, '2', '3'}, {'abc', {}, 2}, {'abc', 1, {}}, {'abc'},
+        }
+        local function compare(case)
+            local fast_ok, fast = pcall(function() local v = leafsub(unpack(case)); return v end)
+            local slow_ok, slow = pcall(string.sub, unpack(case))
+            assert(fast_ok == slow_ok)
+            if fast_ok then
+                assert(fast == slow)
+                assert(({ [slow] = true })[fast])
+            else
+                assert(fast:match('bad argument.*') == slow:match('bad argument.*'))
+            end
+        end
+        for _, case in ipairs(cases) do compare(case) end
+        debug.sethook(function() end, 'cr')
+        for _, case in ipairs(cases) do compare(case) end
+    "#,
+    )
+    .unwrap();
+}
+
 fn new_probe_state(slow: bool) -> Lua {
     let mut lua = Lua::new().expect("failed to create Lua state");
     register_table_security(&mut lua).expect("register table security");
