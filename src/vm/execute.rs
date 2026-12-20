@@ -243,7 +243,7 @@ fn try_string_method_get(state: &mut LuaState, key: Val, result_reg: usize) -> b
     let Some(mt) = state.gc.type_metatables[3] else {
         return false;
     };
-    let slot = (key_ref.index() as usize) & 7;
+    let slot = (key_ref.index() as usize) & (state.string_method_cache.len() - 1);
     let tainted = match state.string_method_cache[slot].as_ref() {
         Some(entry)
             if entry.key == key_ref
@@ -1410,16 +1410,19 @@ fn call_tfor_once(state: &mut LuaState, ra: usize, cb: usize, c: i32) -> LuaResu
 ///
 /// Returns when the outermost Lua call returns.
 pub fn execute(state: &mut LuaState) -> LuaResult<()> {
-    if state.has_execution_watchdog() {
-        execute_inner::<true>(state)
-    } else {
-        execute_inner::<false>(state)
+    match state.execution_watchdog_modes() {
+        (false, false) => execute_inner::<false, false>(state),
+        (true, false) => execute_inner::<true, false>(state),
+        (false, true) => execute_inner::<false, true>(state),
+        (true, true) => execute_inner::<true, true>(state),
     }
 }
 
 // Host watchdog scopes change only around synchronous nested execution.
 // Specializing at activation entry removes per-dispatch checks when unused.
-fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
+fn execute_inner<const WATCHDOG: bool, const THROTTLE: bool>(
+    state: &mut LuaState,
+) -> LuaResult<()> {
     // PUC-Rio's `nexeccalls` pattern: tracks how many Lua functions were
     // entered via OP_CALL within this execute() invocation. Starts at 1
     // (the function we were called to run). OP_CALL increments it for
@@ -1476,7 +1479,9 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
             }
 
             // Host watchdog polling is independent of Lua-editable hooks.
-            if METERED && let Err(error) = state.poll_execution_watchdog() {
+            if (WATCHDOG || THROTTLE)
+                && let Err(error) = state.poll_execution_watchdog::<WATCHDOG, THROTTLE>()
+            {
                 state.call_stack[state.ci].saved_pc = pc;
                 return Err(error);
             }

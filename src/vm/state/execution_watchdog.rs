@@ -9,28 +9,55 @@ use crate::{LuaResult, runtime_error};
 
 pub const DEFAULT_WATCHDOG_DISPATCH_INTERVAL: u32 = 10_001;
 
-#[derive(Default)]
 pub(super) struct ExecutionWatchdogs {
     owners: Vec<String>,
     pub(super) active: Option<usize>,
-    watchdog: Option<ExecutionWatchdog>,
-    throttle: Option<ExecutionThrottle>,
+    watchdog_deadline: Instant,
+    watchdog_interval: u32,
+    watchdog_remaining: u32,
+    throttle_owner: String,
+    throttle_rate: u64,
+    throttle_burst: u64,
+    throttle_last_charge: Instant,
+    throttle_interval: u32,
+    throttle_remaining: u32,
     buckets: HashMap<String, ScriptBucket>,
 }
 
-struct ExecutionWatchdog {
+#[derive(Clone, Copy)]
+struct WatchdogState {
     deadline: Instant,
-    dispatch_interval: u32,
-    dispatches_remaining: u32,
+    interval: u32,
+    remaining: u32,
 }
 
-struct ExecutionThrottle {
+struct ThrottleState {
     owner: String,
     rate_ms_per_second: u64,
     burst_ms: u64,
-    dispatch_interval: u32,
-    dispatches_remaining: u32,
     last_charge: Instant,
+    interval: u32,
+    remaining: u32,
+}
+
+impl Default for ExecutionWatchdogs {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            owners: Vec::new(),
+            active: None,
+            watchdog_deadline: now,
+            watchdog_interval: 0,
+            watchdog_remaining: 0,
+            throttle_owner: String::new(),
+            throttle_rate: 0,
+            throttle_burst: 0,
+            throttle_last_charge: now,
+            throttle_interval: 0,
+            throttle_remaining: 0,
+            buckets: HashMap::new(),
+        }
+    }
 }
 
 struct ScriptBucket {
@@ -50,17 +77,36 @@ impl LuaState {
         if dispatch_interval == 0 {
             return Err(runtime_error("watchdog dispatch interval must be positive"));
         }
-        let previous = self.instruction_budgets.watchdog.take();
+        let previous = self.take_watchdog_state();
         if self.instruction_budgets.active.is_some() {
-            self.instruction_budgets.watchdog = Some(ExecutionWatchdog {
+            self.set_watchdog_state(WatchdogState {
                 deadline: Instant::now() + timeout,
-                dispatch_interval,
-                dispatches_remaining: dispatch_interval,
+                interval: dispatch_interval,
+                remaining: dispatch_interval,
             });
         }
         let result = catch_unwind(AssertUnwindSafe(|| operation(self)));
-        self.instruction_budgets.watchdog = previous;
+        self.set_watchdog_state(previous);
         finish_scope(result)
+    }
+
+    fn take_watchdog_state(&mut self) -> WatchdogState {
+        let budgets = &mut self.instruction_budgets;
+        let state = WatchdogState {
+            deadline: budgets.watchdog_deadline,
+            interval: budgets.watchdog_interval,
+            remaining: budgets.watchdog_remaining,
+        };
+        budgets.watchdog_interval = 0;
+        budgets.watchdog_remaining = 0;
+        state
+    }
+
+    fn set_watchdog_state(&mut self, state: WatchdogState) {
+        let budgets = &mut self.instruction_budgets;
+        budgets.watchdog_deadline = state.deadline;
+        budgets.watchdog_interval = state.interval;
+        budgets.watchdog_remaining = state.remaining;
     }
 
     /// Run Lua execution under an owner's time-based script bucket.
@@ -88,7 +134,7 @@ impl LuaState {
         } else {
             Ok(())
         };
-        self.instruction_budgets.throttle = previous;
+        self.restore_script_bucket_throttle(previous);
         finish_throttle_scope(result, charge_result)
     }
 
@@ -110,19 +156,37 @@ impl LuaState {
         rate_ms_per_second: u64,
         burst_ms: u64,
         dispatch_interval: u32,
-    ) -> Option<ExecutionThrottle> {
-        let previous = self.instruction_budgets.throttle.take();
-        if self.instruction_budgets.active.is_some() {
-            self.instruction_budgets.throttle = Some(ExecutionThrottle {
-                owner: owner.to_owned(),
-                rate_ms_per_second,
-                burst_ms,
-                dispatch_interval,
-                dispatches_remaining: dispatch_interval,
-                last_charge: Instant::now(),
-            });
+    ) -> ThrottleState {
+        let budgets = &mut self.instruction_budgets;
+        let previous = ThrottleState {
+            owner: std::mem::take(&mut budgets.throttle_owner),
+            rate_ms_per_second: budgets.throttle_rate,
+            burst_ms: budgets.throttle_burst,
+            last_charge: budgets.throttle_last_charge,
+            interval: budgets.throttle_interval,
+            remaining: budgets.throttle_remaining,
+        };
+        budgets.throttle_interval = 0;
+        budgets.throttle_remaining = 0;
+        if budgets.active.is_some() {
+            budgets.throttle_owner = owner.to_owned();
+            budgets.throttle_rate = rate_ms_per_second;
+            budgets.throttle_burst = burst_ms;
+            budgets.throttle_last_charge = Instant::now();
+            budgets.throttle_interval = dispatch_interval;
+            budgets.throttle_remaining = dispatch_interval;
         }
         previous
+    }
+
+    fn restore_script_bucket_throttle(&mut self, state: ThrottleState) {
+        let budgets = &mut self.instruction_budgets;
+        budgets.throttle_owner = state.owner;
+        budgets.throttle_rate = state.rate_ms_per_second;
+        budgets.throttle_burst = state.burst_ms;
+        budgets.throttle_last_charge = state.last_charge;
+        budgets.throttle_interval = state.interval;
+        budgets.throttle_remaining = state.remaining;
     }
 
     /// Run Lua execution under a trusted owner scope; timing is configured separately.
@@ -142,55 +206,71 @@ impl LuaState {
         finish_scope(result)
     }
 
-    #[inline]
-    pub(crate) fn has_execution_watchdog(&self) -> bool {
-        self.instruction_budgets.watchdog.is_some() || self.instruction_budgets.throttle.is_some()
+    #[inline(always)]
+    pub(crate) fn execution_watchdog_modes(&self) -> (bool, bool) {
+        let budgets = &self.instruction_budgets;
+        (
+            budgets.watchdog_interval != 0,
+            budgets.throttle_interval != 0,
+        )
     }
 
     /// Poll active watchdog and bucket limits after each VM dispatch step.
     #[inline(always)]
-    pub(crate) fn poll_execution_watchdog(&mut self) -> LuaResult<()> {
-        if let Some(watchdog) = self.instruction_budgets.watchdog.as_mut() {
-            watchdog.dispatches_remaining -= 1;
-            if watchdog.dispatches_remaining == 0 {
-                watchdog.dispatches_remaining = watchdog.dispatch_interval;
-                if Instant::now() >= watchdog.deadline {
-                    return Err(runtime_error("script ran too long"));
-                }
+    pub(crate) fn poll_execution_watchdog<const WATCHDOG: bool, const THROTTLE: bool>(
+        &mut self,
+    ) -> LuaResult<()> {
+        if WATCHDOG {
+            self.instruction_budgets.watchdog_remaining -= 1;
+            if self.instruction_budgets.watchdog_remaining == 0 {
+                self.check_watchdog_deadline()?;
             }
         }
-        let mut charge_bucket = false;
-        if let Some(throttle) = self.instruction_budgets.throttle.as_mut() {
-            throttle.dispatches_remaining -= 1;
-            if throttle.dispatches_remaining == 0 {
-                throttle.dispatches_remaining = throttle.dispatch_interval;
-                charge_bucket = true;
+        if THROTTLE {
+            self.instruction_budgets.throttle_remaining -= 1;
+            if self.instruction_budgets.throttle_remaining == 0 {
+                self.reset_and_charge_throttle()?;
             }
-        }
-        if charge_bucket {
-            self.charge_script_bucket_throttle()?;
         }
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
+    fn check_watchdog_deadline(&mut self) -> LuaResult<()> {
+        let budgets = &mut self.instruction_budgets;
+        budgets.watchdog_remaining = budgets.watchdog_interval;
+        if Instant::now() >= budgets.watchdog_deadline {
+            return Err(runtime_error("script ran too long"));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reset_and_charge_throttle(&mut self) -> LuaResult<()> {
+        self.instruction_budgets.throttle_remaining = self.instruction_budgets.throttle_interval;
+        self.charge_script_bucket_throttle()
+    }
+
     fn charge_script_bucket_throttle(&mut self) -> LuaResult<()> {
-        let Some(throttle) = self.instruction_budgets.throttle.as_mut() else {
+        let budgets = &mut self.instruction_budgets;
+        if budgets.throttle_interval == 0 {
             return Ok(());
-        };
+        }
         let now = Instant::now();
-        let bucket = self
-            .instruction_budgets
-            .buckets
-            .get_mut(&throttle.owner)
-            .unwrap();
-        refill_bucket(bucket, throttle.rate_ms_per_second, throttle.burst_ms, now);
-        let elapsed_ms = now.duration_since(throttle.last_charge).as_secs_f64() * 1000.0;
-        throttle.last_charge = now;
+        let bucket = budgets.buckets.get_mut(&budgets.throttle_owner).unwrap();
+        refill_bucket(bucket, budgets.throttle_rate, budgets.throttle_burst, now);
+        let elapsed_ms = now
+            .duration_since(budgets.throttle_last_charge)
+            .as_secs_f64()
+            * 1000.0;
+        budgets.throttle_last_charge = now;
         if elapsed_ms >= bucket.remaining_ms {
             bucket.remaining_ms = 0.0;
+            let owner = &budgets.throttle_owner;
             return Err(runtime_error(format!(
-                "insecure scripts exceeded execution limit for addon {}",
-                throttle.owner
+                "insecure scripts exceeded execution limit for addon {owner}"
             )));
         }
         bucket.remaining_ms -= elapsed_ms;
@@ -260,22 +340,22 @@ mod tests {
         let mut state = LuaState::new();
         state.with_instruction_owner("Addon", |state| {
             state.with_execution_watchdog(Duration::from_secs(60), 2, |state| {
-                state.poll_execution_watchdog()?;
-                assert!(state.has_execution_watchdog());
-                state.poll_execution_watchdog()?;
+                state.poll_execution_watchdog::<true, false>()?;
+                assert!(state.execution_watchdog_modes() != (false, false));
+                state.poll_execution_watchdog::<true, false>()?;
                 Ok(())
             })?;
             state.with_execution_watchdog(Duration::ZERO, 2, |state| {
-                state.poll_execution_watchdog()?;
+                state.poll_execution_watchdog::<true, false>()?;
                 assert!(
                     state
-                        .poll_execution_watchdog()
+                        .poll_execution_watchdog::<true, false>()
                         .is_err_and(|error| { error.to_string().contains("script ran too long") })
                 );
                 Ok(())
             })
         })?;
-        assert!(!state.has_execution_watchdog());
+        assert!(state.execution_watchdog_modes() == (false, false));
         Ok(())
     }
 }

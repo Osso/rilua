@@ -199,22 +199,34 @@ impl Trace for LuaString {
 ///
 /// For strings <= 31 bytes, every character is hashed (step = 1).
 /// For longer strings, approximately 32 characters are sampled.
+#[inline(always)]
+fn hash_step(h: u32, byte: u8) -> u32 {
+    h ^ (h << 5).wrapping_add(h >> 2).wrapping_add(u32::from(byte))
+}
+
 #[inline]
 pub fn lua_hash(data: &[u8]) -> u32 {
     let len = data.len();
     let mut h = len as u32;
     let step = (len >> 5) + 1;
     if step == 1 {
-        for &byte in data.iter().rev() {
-            h ^= (h << 5).wrapping_add(h >> 2).wrapping_add(u32::from(byte));
+        let mut i = len;
+        while i >= 4 {
+            h = hash_step(h, data[i - 1]);
+            h = hash_step(h, data[i - 2]);
+            h = hash_step(h, data[i - 3]);
+            h = hash_step(h, data[i - 4]);
+            i -= 4;
+        }
+        while i > 0 {
+            i -= 1;
+            h = hash_step(h, data[i]);
         }
         return h;
     }
     let mut l1 = len;
     while l1 >= step {
-        h ^= (h << 5)
-            .wrapping_add(h >> 2)
-            .wrapping_add(u32::from(data[l1 - 1]));
+        h = hash_step(h, data[l1 - 1]);
         l1 -= step;
     }
     h
@@ -586,51 +598,156 @@ impl StringTable {
         }
         self.sync_cache_white(current_white);
         let cache_slot = Self::substring_slot(source, start, end);
-        let cache_epoch = self.cache_epoch;
-        if let Some(entry) = self.substring_cache[cache_slot]
-            && entry.source == source
-            && entry.start == start as u32
-            && entry.end == end as u32
-            && start <= u32::MAX as usize
-            && end <= u32::MAX as usize
+        if let Some(r) =
+            self.lookup_substring_cache(source, start, end, cache_slot, arena, current_white)
         {
-            if entry.epoch == cache_epoch {
-                return Some(entry.result);
-            }
-            if let Some(color) = arena.color(entry.result) {
-                if color == current_white.other_white() {
-                    arena.set_color(entry.result, current_white);
-                }
-                self.substring_cache[cache_slot] = Some(SubstringCacheEntry {
-                    epoch: cache_epoch,
-                    ..entry
-                });
-                return Some(entry.result);
-            }
-            self.substring_cache[cache_slot] = None;
+            return Some(r);
         }
-        let hash = {
-            let s = arena.get(source)?;
-            lua_hash(&s.data()[start..end])
+        if end - start <= INLINE_STRING_MAX {
+            return self.intern_short_subslice(
+                source,
+                start,
+                end,
+                cache_slot,
+                arena,
+                current_white,
+            );
+        }
+        self.intern_long_subslice(source, start, end, cache_slot, arena, current_white)
+    }
+
+    #[inline(always)]
+    fn lookup_substring_cache(
+        &mut self,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+        cache_slot: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
+        if start > u32::MAX as usize || end > u32::MAX as usize {
+            return None;
+        }
+        let entry = self.substring_cache[cache_slot]?;
+        if entry.source != source || entry.start != start as u32 || entry.end != end as u32 {
+            return None;
+        }
+        if entry.epoch == self.cache_epoch {
+            return Some(entry.result);
+        }
+        self.revalidate_substring_cache(cache_slot, entry, arena, current_white)
+    }
+
+    #[inline(always)]
+    fn revalidate_substring_cache(
+        &mut self,
+        cache_slot: usize,
+        entry: SubstringCacheEntry,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
+        let Some(color) = arena.color(entry.result) else {
+            self.substring_cache[cache_slot] = None;
+            return None;
         };
-        // Repeated slices of one source hit the substring cache above.
-        // Unique slices rarely hit the short-string cache, so probe the
-        // authoritative intern table directly instead of paying for a
-        // second random lookup before insertion.
-        let (found, insert_index) = {
-            let s = arena.get(source)?;
-            let data = &s.data()[start..end];
-            self.probe_interned_slot(hash, data, arena)
+        if color == current_white.other_white() {
+            arena.set_color(entry.result, current_white);
+        }
+        self.substring_cache[cache_slot] = Some(SubstringCacheEntry {
+            epoch: self.cache_epoch,
+            ..entry
+        });
+        Some(entry.result)
+    }
+
+    #[inline(always)]
+    fn intern_short_subslice(
+        &mut self,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+        cache_slot: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
+        let mut buf = [0u8; INLINE_STRING_MAX];
+        let len = end - start;
+        buf[..len].copy_from_slice(&arena.get(source)?.data()[start..end]);
+        let data = &buf[..len];
+        let hash = lua_hash(data);
+        let (found, insert_index) = self.probe_interned_slot(hash, data, arena);
+        if let Some(r) = found {
+            let r =
+                self.record_subslice_hit(r, cache_slot, source, start, end, arena, current_white);
+            return Some(r);
+        }
+        let r = self.insert_subslice(
+            LuaString::new(data, hash),
+            hash,
+            insert_index,
+            arena,
+            current_white,
+        );
+        self.store_substring_cache(cache_slot, source, start, end, r);
+        Some(r)
+    }
+
+    #[inline(always)]
+    fn intern_long_subslice(
+        &mut self,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+        cache_slot: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> Option<GcRef<LuaString>> {
+        let (hash, found, insert_index) = {
+            let data = &arena.get(source)?.data()[start..end];
+            let hash = lua_hash(data);
+            let (found, index) = self.probe_interned_slot(hash, data, arena);
+            (hash, found, index)
         };
         if let Some(r) = found {
-            resurrect_if_dead(arena, r, current_white);
-            self.store_substring_cache(cache_slot, source, start, end, r);
+            let r =
+                self.record_subslice_hit(r, cache_slot, source, start, end, arena, current_white);
             return Some(r);
         }
         let string = {
             let s = arena.get(source)?;
             LuaString::new(&s.data()[start..end], hash)
         };
+        let r = self.insert_subslice(string, hash, insert_index, arena, current_white);
+        self.store_substring_cache(cache_slot, source, start, end, r);
+        Some(r)
+    }
+
+    #[inline(always)]
+    fn record_subslice_hit(
+        &mut self,
+        r: GcRef<LuaString>,
+        cache_slot: usize,
+        source: GcRef<LuaString>,
+        start: usize,
+        end: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> GcRef<LuaString> {
+        resurrect_if_dead(arena, r, current_white);
+        self.store_substring_cache(cache_slot, source, start, end, r);
+        r
+    }
+
+    #[inline(always)]
+    fn insert_subslice(
+        &mut self,
+        string: LuaString,
+        hash: u32,
+        insert_index: usize,
+        arena: &mut Arena<LuaString>,
+        current_white: Color,
+    ) -> GcRef<LuaString> {
         let r = arena.alloc(string, current_white);
         self.slots[insert_index] = StringSlot {
             hash,
@@ -640,8 +757,7 @@ impl StringTable {
         if self.count > self.bucket_count {
             self.grow(arena);
         }
-        self.store_substring_cache(cache_slot, source, start, end, r);
-        Some(r)
+        r
     }
 
     /// Returns the number of interned strings.
