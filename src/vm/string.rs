@@ -199,34 +199,22 @@ impl Trace for LuaString {
 ///
 /// For strings <= 31 bytes, every character is hashed (step = 1).
 /// For longer strings, approximately 32 characters are sampled.
-#[inline(always)]
-fn hash_step(h: u32, byte: u8) -> u32 {
-    h ^ (h << 5).wrapping_add(h >> 2).wrapping_add(u32::from(byte))
-}
-
 #[inline]
 pub fn lua_hash(data: &[u8]) -> u32 {
     let len = data.len();
     let mut h = len as u32;
     let step = (len >> 5) + 1;
     if step == 1 {
-        let mut i = len;
-        while i >= 4 {
-            h = hash_step(h, data[i - 1]);
-            h = hash_step(h, data[i - 2]);
-            h = hash_step(h, data[i - 3]);
-            h = hash_step(h, data[i - 4]);
-            i -= 4;
-        }
-        while i > 0 {
-            i -= 1;
-            h = hash_step(h, data[i]);
+        for &byte in data.iter().rev() {
+            h ^= (h << 5).wrapping_add(h >> 2).wrapping_add(u32::from(byte));
         }
         return h;
     }
     let mut l1 = len;
     while l1 >= step {
-        h = hash_step(h, data[l1 - 1]);
+        h ^= (h << 5)
+            .wrapping_add(h >> 2)
+            .wrapping_add(u32::from(data[l1 - 1]));
         l1 -= step;
     }
     h
@@ -597,159 +585,79 @@ impl StringTable {
             return None;
         }
         self.sync_cache_white(current_white);
-        let cache_slot = Self::substring_slot(source, start, end);
-        if let Some(r) =
-            self.lookup_substring_cache(source, start, end, cache_slot, arena, current_white)
-        {
+        let slot = Self::substring_slot(source, start, end);
+        if let Some(r) = self.find_substring(slot, source, start..end, arena, current_white) {
             return Some(r);
         }
-        if end - start <= INLINE_STRING_MAX {
-            return self.intern_short_subslice(
-                source,
-                start,
-                end,
-                cache_slot,
-                arena,
-                current_white,
-            );
-        }
-        self.intern_long_subslice(source, start, end, cache_slot, arena, current_white)
+        let data = &arena.get(source)?.data()[start..end];
+        let hash = lua_hash(data);
+        let (found, index) = self.probe_interned_slot(hash, data, arena);
+        let result = if let Some(r) = found {
+            resurrect_if_dead(arena, r, current_white);
+            r
+        } else {
+            let string = LuaString::new(data, hash);
+            self.insert_string_at(index, string, arena, current_white)
+        };
+        self.store_substring_cache(slot, source, start, end, result);
+        Some(result)
     }
 
-    #[inline(always)]
-    fn lookup_substring_cache(
+    #[inline]
+    fn find_substring(
         &mut self,
+        slot: usize,
         source: GcRef<LuaString>,
-        start: usize,
-        end: usize,
-        cache_slot: usize,
+        range: std::ops::Range<usize>,
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> Option<GcRef<LuaString>> {
-        if start > u32::MAX as usize || end > u32::MAX as usize {
+        let entry = self.substring_cache[slot]?;
+        if entry.source != source
+            || entry.start as usize != range.start
+            || entry.end as usize != range.end
+        {
             return None;
         }
-        let entry = self.substring_cache[cache_slot]?;
-        if entry.source != source || entry.start != start as u32 || entry.end != end as u32 {
-            return None;
+        if entry.epoch != self.cache_epoch {
+            self.refresh_substring(slot, entry, arena, current_white)?;
         }
-        if entry.epoch == self.cache_epoch {
-            return Some(entry.result);
-        }
-        self.revalidate_substring_cache(cache_slot, entry, arena, current_white)
+        Some(entry.result)
     }
 
-    #[inline(always)]
-    fn revalidate_substring_cache(
+    #[cold]
+    fn refresh_substring(
         &mut self,
-        cache_slot: usize,
+        slot: usize,
         entry: SubstringCacheEntry,
         arena: &mut Arena<LuaString>,
         current_white: Color,
-    ) -> Option<GcRef<LuaString>> {
+    ) -> Option<()> {
         let Some(color) = arena.color(entry.result) else {
-            self.substring_cache[cache_slot] = None;
+            self.substring_cache[slot] = None;
             return None;
         };
         if color == current_white.other_white() {
             arena.set_color(entry.result, current_white);
         }
-        self.substring_cache[cache_slot] = Some(SubstringCacheEntry {
+        self.substring_cache[slot] = Some(SubstringCacheEntry {
             epoch: self.cache_epoch,
             ..entry
         });
-        Some(entry.result)
+        Some(())
     }
 
-    #[inline(always)]
-    fn intern_short_subslice(
+    #[inline]
+    fn insert_string_at(
         &mut self,
-        source: GcRef<LuaString>,
-        start: usize,
-        end: usize,
-        cache_slot: usize,
-        arena: &mut Arena<LuaString>,
-        current_white: Color,
-    ) -> Option<GcRef<LuaString>> {
-        let mut buf = [0u8; INLINE_STRING_MAX];
-        let len = end - start;
-        buf[..len].copy_from_slice(&arena.get(source)?.data()[start..end]);
-        let data = &buf[..len];
-        let hash = lua_hash(data);
-        let (found, insert_index) = self.probe_interned_slot(hash, data, arena);
-        if let Some(r) = found {
-            let r =
-                self.record_subslice_hit(r, cache_slot, source, start, end, arena, current_white);
-            return Some(r);
-        }
-        let r = self.insert_subslice(
-            LuaString::new(data, hash),
-            hash,
-            insert_index,
-            arena,
-            current_white,
-        );
-        self.store_substring_cache(cache_slot, source, start, end, r);
-        Some(r)
-    }
-
-    #[inline(always)]
-    fn intern_long_subslice(
-        &mut self,
-        source: GcRef<LuaString>,
-        start: usize,
-        end: usize,
-        cache_slot: usize,
-        arena: &mut Arena<LuaString>,
-        current_white: Color,
-    ) -> Option<GcRef<LuaString>> {
-        let (hash, found, insert_index) = {
-            let data = &arena.get(source)?.data()[start..end];
-            let hash = lua_hash(data);
-            let (found, index) = self.probe_interned_slot(hash, data, arena);
-            (hash, found, index)
-        };
-        if let Some(r) = found {
-            let r =
-                self.record_subslice_hit(r, cache_slot, source, start, end, arena, current_white);
-            return Some(r);
-        }
-        let string = {
-            let s = arena.get(source)?;
-            LuaString::new(&s.data()[start..end], hash)
-        };
-        let r = self.insert_subslice(string, hash, insert_index, arena, current_white);
-        self.store_substring_cache(cache_slot, source, start, end, r);
-        Some(r)
-    }
-
-    #[inline(always)]
-    fn record_subslice_hit(
-        &mut self,
-        r: GcRef<LuaString>,
-        cache_slot: usize,
-        source: GcRef<LuaString>,
-        start: usize,
-        end: usize,
-        arena: &mut Arena<LuaString>,
-        current_white: Color,
-    ) -> GcRef<LuaString> {
-        resurrect_if_dead(arena, r, current_white);
-        self.store_substring_cache(cache_slot, source, start, end, r);
-        r
-    }
-
-    #[inline(always)]
-    fn insert_subslice(
-        &mut self,
+        index: usize,
         string: LuaString,
-        hash: u32,
-        insert_index: usize,
         arena: &mut Arena<LuaString>,
         current_white: Color,
     ) -> GcRef<LuaString> {
+        let hash = string.hash();
         let r = arena.alloc(string, current_white);
-        self.slots[insert_index] = StringSlot {
+        self.slots[index] = StringSlot {
             hash,
             entry: Some(r),
         };
@@ -1186,6 +1094,27 @@ mod tests {
             arena.get(revived).expect("substring survives").data(),
             b"abcdefghij"
         );
+    }
+
+    #[test]
+    fn distinct_sources_share_interned_substrings() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let bytes = b"a prefix with a null byte\0and trailing content";
+        let left = table.intern(bytes, &mut arena, Color::White0);
+        let mut shifted = vec![b'!'];
+        shifted.extend_from_slice(bytes);
+        let right = table.intern(&shifted, &mut arena, Color::White0);
+
+        for len in [0, 7, 29, 31, 38] {
+            let a = table.intern_subslice(left, 0, len, &mut arena, Color::White0);
+            let b = table.intern_subslice(right, 1, len + 1, &mut arena, Color::White0);
+            assert_eq!(a, b);
+            let result = arena
+                .get(a.expect("valid source and range"))
+                .expect("live result");
+            assert_eq!(result.data(), &bytes[..len]);
+        }
     }
 
     #[test]

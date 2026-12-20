@@ -663,9 +663,6 @@ impl Trace for LuaThread {
 // LuaState
 // ---------------------------------------------------------------------------
 
-/// Number of direct-mapped slots in [`LuaState::table_next_cache`].
-pub const TABLE_NEXT_CACHE_SLOTS: usize = 64;
-
 /// Cached result of a closure taint lookup, validated against the live
 /// registry and stamp-table revisions.
 pub(crate) struct ClosureTaintCacheEntry {
@@ -812,13 +809,13 @@ pub struct LuaState {
     /// Each entry records the stamp table and the registry/stamp table
     /// versions it was read from, so direct registry or table writes cannot
     /// leave a stale stamp visible.
-    pub(crate) closure_taint_cache: [Option<ClosureTaintCacheEntry>; 64],
+    pub(crate) closure_taint_cache: [Option<ClosureTaintCacheEntry>; 8],
 
     /// Direct-mapped cache of string method lookups through `__index`.
-    pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 32],
+    pub(crate) string_method_cache: [Option<StringMethodCacheEntry>; 8],
 
     /// Sequential `next` raw cursor cache, validated against table version.
-    pub table_next_cache: [Option<(GcRef<Table>, u32, Val, u64)>; TABLE_NEXT_CACHE_SLOTS],
+    pub table_next_cache: [Option<(GcRef<Table>, u32, Val, u64)>; 8],
 
     /// True while a leaf-eligible Rust function runs without a CallInfo frame.
     pub(crate) leaf_call: bool,
@@ -922,10 +919,10 @@ impl LuaState {
             secret_access_contexts: None,
             has_secret_contents_policy: false,
             closure_taint_cache: std::array::from_fn(|_| None),
-            string_method_cache: [None; 32],
+            string_method_cache: [None; 8],
             leaf_call: false,
             leaf_result_base: 0,
-            table_next_cache: [None; TABLE_NEXT_CACHE_SLOTS],
+            table_next_cache: [None; 8],
             app_data: None,
         }
     }
