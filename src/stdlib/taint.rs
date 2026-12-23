@@ -623,71 +623,78 @@ fn call_secure_range_callback(
     callback: Val,
     args: &[Val],
 ) -> Result<(), Val> {
-    let call_base = state.top;
-    let saved_base = state.base;
-    let saved_ci = state.ci;
-    let saved_n_ccalls = state.n_ccalls;
-    let saved_call_depth = state.call_depth;
-    let saved_taint = state
-        .call_stack
-        .get(state.ci)
-        .and_then(|ci| ci.taint.clone());
+    let caller = SecureRangeCaller::capture(state);
+    push_secure_range_call(state, callback, args);
+    if let Some(ci) = state.call_stack.get_mut(state.ci) {
+        ci.taint = None;
+    }
 
+    state.error_object = None;
+    let result = state
+        .call_function(caller.call_base, 0)
+        .map_err(|error| take_error_object(state, &error));
+    caller.restore(state, result.is_err());
+    result
+}
+
+fn push_secure_range_call(state: &mut LuaState, callback: Val, args: &[Val]) {
+    let call_base = state.top;
     state.ensure_stack(1 + args.len());
     state.stack_set(call_base, callback);
     for (offset, arg) in args.iter().copied().enumerate() {
         state.stack_set(call_base + 1 + offset, arg);
     }
     state.top = call_base + 1 + args.len();
-
-    if let Some(ci) = state.call_stack.get_mut(state.ci) {
-        ci.taint = None;
-    }
-
-    state.error_object = None;
-    let result = state.call_function(call_base, 0).map_err(|error| {
-        state
-            .error_object
-            .take()
-            .unwrap_or_else(|| Val::Str(state.gc.intern_string(error.to_string().as_bytes())))
-    });
-    restore_secure_range_call_state(
-        state,
-        call_base,
-        saved_base,
-        saved_ci,
-        saved_n_ccalls,
-        saved_call_depth,
-        saved_taint,
-        result.is_err(),
-    );
-    result
 }
 
-fn restore_secure_range_call_state(
-    state: &mut LuaState,
+fn take_error_object(state: &mut LuaState, error: &crate::LuaError) -> Val {
+    state
+        .error_object
+        .take()
+        .unwrap_or_else(|| Val::Str(state.gc.intern_string(error.to_string().as_bytes())))
+}
+
+/// What one callback must leave unchanged for the next entry.
+struct SecureRangeCaller {
     call_base: usize,
-    saved_base: usize,
-    saved_ci: usize,
-    saved_n_ccalls: u16,
-    saved_call_depth: u16,
-    saved_taint: Option<String>,
-    failed: bool,
-) {
-    if failed {
-        state.ci = saved_ci;
-        state.base = saved_base;
-        state.n_ccalls = saved_n_ccalls;
-        state.call_depth = saved_call_depth;
-        if state.ci < crate::vm::state::MAXCALLS {
-            state.ci_overflow = false;
+    base: usize,
+    ci: usize,
+    n_ccalls: u16,
+    call_depth: u16,
+    taint: Option<String>,
+}
+
+impl SecureRangeCaller {
+    fn capture(state: &LuaState) -> Self {
+        Self {
+            call_base: state.top,
+            base: state.base,
+            ci: state.ci,
+            n_ccalls: state.n_ccalls,
+            call_depth: state.call_depth,
+            taint: state
+                .call_stack
+                .get(state.ci)
+                .and_then(|ci| ci.taint.clone()),
         }
-        state.close_upvalues(call_base);
     }
 
-    state.top = call_base;
-    if let Some(ci) = state.call_stack.get_mut(state.ci) {
-        ci.taint = saved_taint;
+    fn restore(self, state: &mut LuaState, failed: bool) {
+        if failed {
+            state.ci = self.ci;
+            state.base = self.base;
+            state.n_ccalls = self.n_ccalls;
+            state.call_depth = self.call_depth;
+            if state.ci < crate::vm::state::MAXCALLS {
+                state.ci_overflow = false;
+            }
+            state.close_upvalues(self.call_base);
+        }
+
+        state.top = self.call_base;
+        if let Some(ci) = state.call_stack.get_mut(state.ci) {
+            ci.taint = self.taint;
+        }
     }
 }
 
