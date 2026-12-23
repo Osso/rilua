@@ -539,6 +539,7 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
         .map(|idx| state.stack_get(idx))
         .collect::<Vec<_>>();
     let entries = collect_secure_range_entries(state, table_ref)?;
+    let snapshot_base = root_secure_range_entries(state, &entries);
 
     for (key, value) in entries {
         let mut args = Vec::with_capacity(2 + extra_args.len());
@@ -550,7 +551,20 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
         }
     }
 
+    state.top = snapshot_base;
     Ok(0)
+}
+
+/// Keeps the snapshot on the stack: a callback can remove a later entry from the
+/// table and run the collector before that entry's turn. Returns the old top.
+fn root_secure_range_entries(state: &mut LuaState, entries: &[(Val, Val)]) -> usize {
+    let snapshot_base = state.top;
+    state.ensure_stack(2 * entries.len());
+    for &(key, value) in entries {
+        state.push(key);
+        state.push(value);
+    }
+    snapshot_base
 }
 
 fn collect_secure_range_entries(
@@ -1500,6 +1514,34 @@ mod tests {
             local visited = 0
             secureexecuterange({ 1, 2 }, function() visited = visited + 1; error("lost") end)
             assert(visited == 2, visited)
+            "#,
+        )
+        .expect("script failed");
+    }
+
+    #[test]
+    fn secureexecuterange_keeps_removed_later_entries_alive() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.state_mut().callback_error_reporter = Some(collect_reported_error);
+        lua.exec(
+            r#"
+            local errors, seen = {}, {}
+            function collect(e) errors[#errors + 1] = tostring(e) end
+            local entries = { true, { tag = "array" }, [{ tag = "key" }] = { tag = "hash" } }
+            secureexecuterange(entries, function(key, value)
+                if value == true then
+                    for k in pairs(entries) do entries[k] = nil end
+                    collectgarbage("collect")
+                    collectgarbage("collect")
+                    garbage = {}
+                    for i = 1, 100 do garbage[i] = { tag = "reused" } end
+                    return
+                end
+                seen[#seen + 1] = value.tag
+                if type(key) == "table" then seen[#seen + 1] = key.tag end
+            end)
+            assert(#errors == 0, errors[1])
+            assert(table.concat(seen, " ") == "array hash key", table.concat(seen, " "))
             "#,
         )
         .expect("script failed");
