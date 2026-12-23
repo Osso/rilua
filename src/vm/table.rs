@@ -364,6 +364,13 @@ impl Table {
         }
     }
 
+    /// Clear the taint tag for an integer key (mark as secure).
+    pub fn clear_slot_taint_int(&mut self, key: i64) {
+        if let Some(map) = self.slot_taint.as_mut() {
+            map.remove(&TaintKey::Int(key));
+        }
+    }
+
     /// Returns a slice of the array part for GC traversal.
     ///
     /// The collector uses this to mark all values in the array part.

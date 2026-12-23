@@ -199,3 +199,48 @@ fn rawset_taints_the_slot_with_the_source_of_its_caller() {
     )
     .unwrap();
 }
+
+#[test]
+fn secure_store_clears_the_tag_of_the_slot() {
+    let mut lua = Lua::new().unwrap();
+    lua.exec(
+        r#"
+        debug.settaintmode(true)
+        local slots = {}
+        local function addon(value)
+            slots.set, slots.raw, slots[7], slots.gone, slots.kept = 1, 1, 1, 1, value
+            addonGlobal = value
+        end
+        debug.setobjecttaint(addon, 'Addon')
+        addon(1)
+        slots.set, slots[7], slots.gone = 2, 2, nil
+        rawset(slots, 'raw', 2)
+        addonGlobal = 2
+        for _, key in ipairs({ 'set', 'raw', 7, 'gone' }) do
+            assert(issecurevariable(slots, key), 'secure store kept the tag of ' .. key)
+        end
+        assert(issecurevariable(_G, 'addonGlobal'), 'secure store kept the tag of a global')
+        local secure, source = issecurevariable(slots, 'kept')
+        assert(not secure and source == 'Addon', 'another slot lost its tag')
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_unstamped_callee_of_a_tainted_caller_keeps_the_tag() {
+    let mut lua = Lua::new().unwrap();
+    lua.exec(
+        r#"
+        debug.settaintmode(true)
+        local slots = {}
+        local function store() slots.k = 2 end
+        local function addon() slots.k = 1; store() end
+        debug.setobjecttaint(addon, 'Addon')
+        addon()
+        local secure, source = issecurevariable(slots, 'k')
+        assert(not secure and source == 'Addon')
+    "#,
+    )
+    .unwrap();
+}
