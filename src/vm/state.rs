@@ -28,9 +28,10 @@ pub use execution_watchdog::DEFAULT_WATCHDOG_DISPATCH_INTERVAL;
 mod environment_transfer;
 pub use environment_transfer::EnvironmentTransferHook;
 
-/// Receives an error that `secureexecuterange` caught from one of its callbacks,
-/// as the error object `pcall` would return. The traversal continues afterwards.
-/// The object is on the stack, so it stays alive while the reporter runs.
+/// Receives an error that `secureexecuterange` caught from a callback.
+///
+/// The value is the error object `pcall` would return. It is on the stack, so it
+/// stays alive while the reporter runs, and the traversal continues afterwards.
 pub type CallbackErrorReporter = fn(&mut LuaState, Val);
 
 use super::callinfo::{CallInfo, LUA_MULTRET};
