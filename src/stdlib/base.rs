@@ -740,6 +740,7 @@ pub fn lua_rawset(state: &mut LuaState) -> LuaResult<u32> {
     table.raw_set(key, value, &state.gc.string_arena)?;
     // Write barrier: table was mutated.
     state.gc.barrier_back(table_ref);
+    execute::propagate_caller_slot_taint(state, table_ref, key);
 
     // Return the table.
     state.push(table_val);

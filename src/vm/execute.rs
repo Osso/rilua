@@ -17,7 +17,7 @@ use self::runtime_ops::{
     call_bin_tm, call_tm_res, ensure_table_not_frozen, get_tm_for_val, propagate_slot_read_taint,
     val_equal, val_less_equal, val_less_than, vm_concat, vm_gettable, vm_settable,
 };
-pub(crate) use self::runtime_ops::{get_where, l_strcmp};
+pub(crate) use self::runtime_ops::{get_where, l_strcmp, propagate_caller_slot_taint};
 use super::callinfo::{CallInfo, LUA_MULTRET};
 use super::closure::{Closure, LuaClosure, Upvalue};
 use super::debug_info;

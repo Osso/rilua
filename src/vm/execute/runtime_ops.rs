@@ -401,7 +401,24 @@ pub(crate) fn propagate_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>
         Some(taint) => taint.to_owned(),
         None => return,
     };
+    write_slot_taint(state, table_ref, key, &taint);
+}
 
+/// Propagate the innermost taint of the live stack to a table slot.
+///
+/// For native functions that write on behalf of their caller: their own
+/// frame carries no taint.
+pub(crate) fn propagate_caller_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val) {
+    if !state.taint_mode {
+        return;
+    }
+    let Some(taint) = crate::api::stack_taint_origin(state).map(str::to_owned) else {
+        return;
+    };
+    write_slot_taint(state, table_ref, key, &taint);
+}
+
+fn write_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val, taint: &str) {
     let resolved = match key {
         Val::Str(r) => state
             .gc
@@ -416,8 +433,8 @@ pub(crate) fn propagate_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>
         return;
     };
     match resolved {
-        ResolvedKey::Str(bytes) => table.set_slot_taint_str(&bytes, &taint),
-        ResolvedKey::Int(k) => table.set_slot_taint_int(k, &taint),
+        ResolvedKey::Str(bytes) => table.set_slot_taint_str(&bytes, taint),
+        ResolvedKey::Int(k) => table.set_slot_taint_int(k, taint),
         ResolvedKey::Other => {}
     }
 }

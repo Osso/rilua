@@ -173,3 +173,29 @@ fn collected_host_stamped_closure_is_not_kept_alive() {
     .unwrap();
     assert!(taint::set_closure_taint(lua.state_mut(), callback.gc_ref(), Some("Stale")).is_err());
 }
+
+#[test]
+fn rawset_taints_the_slot_with_the_source_of_its_caller() {
+    let mut lua = Lua::new().unwrap();
+    lua.exec(
+        r#"
+        debug.settaintmode(true)
+        local slots = {}
+        rawset(slots, 'secure', 1)
+        local function untagged() rawset(slots, 'nested', 1) end
+        local function addon()
+            rawset(slots, 'direct', 1)
+            rawset(slots, 7, 1)
+            untagged()
+        end
+        debug.setobjecttaint(addon, 'Addon')
+        addon()
+        assert(issecurevariable(slots, 'secure'))
+        for _, key in ipairs({ 'direct', 7, 'nested' }) do
+            local secure, source = issecurevariable(slots, key)
+            assert(not secure and source == 'Addon', 'slot ' .. key .. ' lost its source')
+        end
+    "#,
+    )
+    .unwrap();
+}
