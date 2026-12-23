@@ -532,16 +532,20 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
     let table = state.stack_get(state.base);
     let callback = state.stack_get(state.base + 1);
     let (Val::Table(table_ref), Val::Function(_)) = (table, callback) else {
-        return Ok(0);
+        return Err(runtime_error("Usage: secureexecuterange(table, callback)"));
     };
 
     let extra_args = (state.base + 2..state.top)
         .map(|idx| state.stack_get(idx))
         .collect::<Vec<_>>();
-    let entries = collect_secure_range_entries(state, table_ref)?;
-    let snapshot_base = root_secure_range_entries(state, &entries);
+    // The traversal is live, as with `next`. Only the current key is kept on the
+    // stack: a callback can remove it and run the collector.
+    let key_slot = state.top;
+    state.ensure_stack(1);
+    state.push(Val::Nil);
 
-    for (key, value) in entries {
+    while let Some((key, value)) = next_secure_range_entry(state, table_ref, key_slot)? {
+        state.stack_set(key_slot, key);
         let mut args = Vec::with_capacity(2 + extra_args.len());
         args.push(key);
         args.push(value);
@@ -551,71 +555,28 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
         }
     }
 
-    state.top = snapshot_base;
+    state.top = key_slot;
     Ok(0)
 }
 
-/// Keeps the snapshot on the stack: a callback can remove a later entry from the
-/// table and run the collector before that entry's turn. Returns the old top.
-fn root_secure_range_entries(state: &mut LuaState, entries: &[(Val, Val)]) -> usize {
-    let snapshot_base = state.top;
-    state.ensure_stack(2 * entries.len());
-    for &(key, value) in entries {
-        state.push(key);
-        state.push(value);
-    }
-    snapshot_base
-}
-
-fn collect_secure_range_entries(
+fn next_secure_range_entry(
     state: &LuaState,
-    table_ref: crate::vm::gc::arena::GcRef<Table>,
-) -> LuaResult<Vec<(Val, Val)>> {
+    table_ref: GcRef<Table>,
+    key_slot: usize,
+) -> LuaResult<Option<(Val, Val)>> {
+    let key = state.stack_get(key_slot);
     crate::table_security::check_table_access(
         state,
         table_ref,
-        None,
+        Some(key),
         crate::table_security::TableAccess::Iterate,
     )?;
-    let table = state
+    state
         .gc
         .tables
         .get(table_ref)
-        .ok_or_else(|| runtime_error("secureexecuterange table missing"))?;
-    let mut entries = Vec::new();
-    let mut array_prefix_len = 0;
-
-    for (index, value) in table.array_slice().iter().copied().enumerate() {
-        if value.is_nil() {
-            break;
-        }
-
-        let key = Val::Num((index + 1) as f64);
-        entries.push((key, value));
-        array_prefix_len = index + 1;
-    }
-
-    let mut previous_key = Val::Nil;
-    while let Some((key, value)) = table.next(previous_key, &state.gc.string_arena)? {
-        if !is_array_prefix_key(key, array_prefix_len) {
-            entries.push((key, value));
-        }
-        previous_key = key;
-    }
-
-    Ok(entries)
-}
-
-fn is_array_prefix_key(key: Val, prefix_len: usize) -> bool {
-    let Val::Num(number) = key else {
-        return false;
-    };
-
-    let Some(index) = numeric_slot_index(number) else {
-        return false;
-    };
-
-    index >= 1 && index <= prefix_len as i64
+        .ok_or_else(|| runtime_error("secureexecuterange table missing"))?
+        .next(key, &state.gc.string_arena)
 }
 
 /// Hands the error to the host with the caller's stack and taint restored.
@@ -1520,28 +1481,44 @@ mod tests {
     }
 
     #[test]
-    fn secureexecuterange_keeps_removed_later_entries_alive() {
+    fn secureexecuterange_traversal_is_live() {
         let mut lua = Lua::new().expect("Lua::new failed");
         lua.state_mut().callback_error_reporter = Some(collect_reported_error);
         lua.exec(
             r#"
             local errors, seen = {}, {}
             function collect(e) errors[#errors + 1] = tostring(e) end
-            local entries = { true, { tag = "array" }, [{ tag = "key" }] = { tag = "hash" } }
+            local entries = { "first", "removed", "old" }
+            entries[{ tag = "a" }] = "hash"
+            entries[{ tag = "b" }] = "hash"
             secureexecuterange(entries, function(key, value)
-                if value == true then
-                    for k in pairs(entries) do entries[k] = nil end
+                if key == 1 then entries[2], entries[3] = nil, "new" end
+                seen[#seen + 1] = value
+                if type(key) == "table" then
+                    entries[key] = nil
                     collectgarbage("collect")
                     collectgarbage("collect")
                     garbage = {}
                     for i = 1, 100 do garbage[i] = { tag = "reused" } end
-                    return
                 end
-                seen[#seen + 1] = value.tag
-                if type(key) == "table" then seen[#seen + 1] = key.tag end
             end)
             assert(#errors == 0, errors[1])
-            assert(table.concat(seen, " ") == "array hash key", table.concat(seen, " "))
+            assert(table.concat(seen, " ") == "first new hash hash", table.concat(seen, " "))
+            "#,
+        )
+        .expect("script failed");
+    }
+
+    #[test]
+    fn secureexecuterange_rejects_wrong_arguments() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            for _, args in ipairs({ { nil, print }, { {}, "print" }, {} }) do
+                local ok, message = pcall(secureexecuterange, args[1], args[2])
+                assert(not ok)
+                assert(message:find("Usage: secureexecuterange(table, callback)", 1, true), message)
+            end
             "#,
         )
         .expect("script failed");
