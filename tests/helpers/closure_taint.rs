@@ -244,3 +244,27 @@ fn an_unstamped_callee_of_a_tainted_caller_keeps_the_tag() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_secure_store_clears_only_the_tag_of_its_own_key() {
+    let mut lua = Lua::new().unwrap();
+    lua.exec(
+        r#"
+        debug.settaintmode(true)
+        local slots = {}
+        local function addon() slots[7], slots['7'], slots.other = 1, 1, 1 end
+        debug.setobjecttaint(addon, 'Addon')
+        addon()
+        slots.untagged, slots[8], slots[7.5], slots[true] = 1, 1, 1, 1
+        slots['7'] = 2
+        assert(issecurevariable(slots, '7'))
+        for _, key in ipairs({ 7, 'other' }) do
+            local secure, source = issecurevariable(slots, key)
+            assert(not secure and source == 'Addon', 'slot ' .. key .. ' lost its tag')
+        end
+        slots[7] = 2
+        assert(issecurevariable(slots, 7))
+    "#,
+    )
+    .unwrap();
+}

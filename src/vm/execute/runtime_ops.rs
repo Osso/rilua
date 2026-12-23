@@ -419,12 +419,9 @@ pub(crate) fn settle_slot_taint(
 /// Clear a tag only when the whole stack is secure: an unstamped callee of a
 /// tainted caller runs tainted in the client, so its store keeps the tag.
 fn clear_secure_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val) {
-    let tagged = state
-        .gc
-        .tables
-        .get(table_ref)
-        .is_some_and(Table::has_slot_taint);
-    if !tagged || !crate::api::state_is_secure(state) {
+    // Most stores hit a key without a tag, also in a table with other tags:
+    // decide that first, without a stack walk or an allocation.
+    if !slot_is_tagged(state, table_ref, key) || !crate::api::state_is_secure(state) {
         return;
     }
     let resolved = resolve_taint_key(state, key);
@@ -435,6 +432,27 @@ fn clear_secure_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: V
         ResolvedKey::Str(bytes) => table.clear_slot_taint_str(&bytes),
         ResolvedKey::Int(k) => table.clear_slot_taint_int(k),
         ResolvedKey::Other => {}
+    }
+}
+
+fn slot_is_tagged(state: &LuaState, table_ref: GcRef<Table>, key: Val) -> bool {
+    let Some(table) = state.gc.tables.get(table_ref) else {
+        return false;
+    };
+    if !table.has_slot_taint() {
+        return false;
+    }
+    match key {
+        Val::Str(r) => state
+            .gc
+            .string_arena
+            .get(r)
+            .is_some_and(|s| table.get_slot_taint_str(s.data()).is_some()),
+        Val::Num(n) if n.is_finite() => matches!(
+            resolve_numeric_taint_key(n),
+            ResolvedKey::Int(k) if table.get_slot_taint_int(k).is_some()
+        ),
+        _ => false,
     }
 }
 

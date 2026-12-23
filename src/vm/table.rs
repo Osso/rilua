@@ -174,7 +174,7 @@ pub struct Table {
     /// `__newindex`/`rawset` when the current call frame is tainted.
     /// Uses a separate map instead of per-Node storage to avoid bloating
     /// the hot path — most tables never have any tainted keys.
-    slot_taint: Option<std::collections::HashMap<TaintKey, String>>,
+    slot_taint: Option<Box<SlotTaints>>,
     /// Opt-in table access policy; separate from metamethod cache flags.
     pub(crate) security_flags: u8,
     /// Shallow write protection; unlike GC Frozen, does not pin or skip tracing.
@@ -183,14 +183,13 @@ pub struct Table {
     version: u32,
 }
 
-/// Key type for the per-slot taint map.
-///
-/// Covers the key types that WoW's taint system tracks: string keys
-/// (the common case) and integer keys (array indices).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TaintKey {
-    Str(Vec<u8>),
-    Int(i64),
+/// Per-slot taint tags, by the key types that WoW's taint system tracks: string
+/// keys (the common case) and integer keys. Two maps, so that a lookup by a
+/// borrowed string needs no allocation.
+#[derive(Default)]
+struct SlotTaints {
+    strs: std::collections::HashMap<Vec<u8>, String>,
+    ints: std::collections::HashMap<i64, String>,
 }
 
 impl Table {
@@ -325,49 +324,43 @@ impl Table {
     /// Returns whether any key in this table carries taint metadata.
     #[inline]
     pub fn has_slot_taint(&self) -> bool {
-        self.slot_taint.as_ref().is_some_and(|map| !map.is_empty())
+        self.slot_taint
+            .as_ref()
+            .is_some_and(|tags| !tags.strs.is_empty() || !tags.ints.is_empty())
     }
 
     pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&str> {
-        self.slot_taint
-            .as_ref()?
-            .get(&TaintKey::Str(key.to_vec()))
-            .map(std::string::String::as_str)
+        self.slot_taint.as_ref()?.strs.get(key).map(String::as_str)
     }
 
     /// Get the taint tag for an integer key, if any.
     pub fn get_slot_taint_int(&self, key: i64) -> Option<&str> {
-        self.slot_taint
-            .as_ref()?
-            .get(&TaintKey::Int(key))
-            .map(std::string::String::as_str)
+        self.slot_taint.as_ref()?.ints.get(&key).map(String::as_str)
     }
 
     /// Set the taint tag for a string key.
     pub fn set_slot_taint_str(&mut self, key: &[u8], taint: &str) {
-        self.slot_taint
-            .get_or_insert_with(std::collections::HashMap::new)
-            .insert(TaintKey::Str(key.to_vec()), taint.to_string());
+        let tags = self.slot_taint.get_or_insert_default();
+        tags.strs.insert(key.to_vec(), taint.to_string());
     }
 
     /// Set the taint tag for an integer key.
     pub fn set_slot_taint_int(&mut self, key: i64, taint: &str) {
-        self.slot_taint
-            .get_or_insert_with(std::collections::HashMap::new)
-            .insert(TaintKey::Int(key), taint.to_string());
+        let tags = self.slot_taint.get_or_insert_default();
+        tags.ints.insert(key, taint.to_string());
     }
 
     /// Clear the taint tag for a string key (mark as secure).
     pub fn clear_slot_taint_str(&mut self, key: &[u8]) {
-        if let Some(map) = self.slot_taint.as_mut() {
-            map.remove(&TaintKey::Str(key.to_vec()));
+        if let Some(tags) = self.slot_taint.as_mut() {
+            tags.strs.remove(key);
         }
     }
 
     /// Clear the taint tag for an integer key (mark as secure).
     pub fn clear_slot_taint_int(&mut self, key: i64) {
-        if let Some(map) = self.slot_taint.as_mut() {
-            map.remove(&TaintKey::Int(key));
+        if let Some(tags) = self.slot_taint.as_mut() {
+            tags.ints.remove(&key);
         }
     }
 
