@@ -28,6 +28,11 @@ pub use execution_watchdog::DEFAULT_WATCHDOG_DISPATCH_INTERVAL;
 mod environment_transfer;
 pub use environment_transfer::EnvironmentTransferHook;
 
+/// Receives an error that `secureexecuterange` caught from one of its callbacks,
+/// as the error object `pcall` would return. The traversal continues afterwards.
+/// The object is on the stack, so it stays alive while the reporter runs.
+pub type CallbackErrorReporter = fn(&mut LuaState, Val);
+
 use super::callinfo::{CallInfo, LUA_MULTRET};
 use super::closure::{Closure, Upvalue};
 use super::gc::Color;
@@ -725,6 +730,9 @@ pub struct LuaState {
     /// Optional host conversion of direct values crossing Lua environments.
     pub environment_transfer_hook: Option<EnvironmentTransferHook>,
 
+    /// Host error path for `secureexecuterange`; without it the errors are lost.
+    pub callback_error_reporter: Option<CallbackErrorReporter>,
+
     /// Registry table. Internal storage for the VM.
     pub registry: GcRef<Table>,
 
@@ -900,6 +908,7 @@ impl LuaState {
             global,
             global_slots: None,
             environment_transfer_hook: None,
+            callback_error_reporter: None,
             registry,
             open_upvalues: Vec::new(),
             gc,

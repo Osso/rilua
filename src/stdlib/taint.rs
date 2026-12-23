@@ -545,7 +545,9 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
         args.push(key);
         args.push(value);
         args.extend(extra_args.iter().copied());
-        let _ = call_secure_range_callback(state, callback, &args);
+        if let Err(error) = call_secure_range_callback(state, callback, &args) {
+            report_secure_range_error(state, error);
+        }
     }
 
     Ok(0)
@@ -602,7 +604,25 @@ fn is_array_prefix_key(key: Val, prefix_len: usize) -> bool {
     index >= 1 && index <= prefix_len as i64
 }
 
-fn call_secure_range_callback(state: &mut LuaState, callback: Val, args: &[Val]) -> LuaResult<()> {
+/// Hands the error to the host with the caller's stack and taint restored.
+fn report_secure_range_error(state: &mut LuaState, error: Val) {
+    let Some(reporter) = state.callback_error_reporter else {
+        return;
+    };
+    let top = state.top;
+    state.ensure_stack(1);
+    state.stack_set(top, error);
+    state.top = top + 1;
+    reporter(state, error);
+    state.top = top;
+}
+
+/// Calls one entry. `Err` holds the error object, as `pcall` returns it.
+fn call_secure_range_callback(
+    state: &mut LuaState,
+    callback: Val,
+    args: &[Val],
+) -> Result<(), Val> {
     let call_base = state.top;
     let saved_base = state.base;
     let saved_ci = state.ci;
@@ -624,7 +644,13 @@ fn call_secure_range_callback(state: &mut LuaState, callback: Val, args: &[Val])
         ci.taint = None;
     }
 
-    let result = state.call_function(call_base, 0);
+    state.error_object = None;
+    let result = state.call_function(call_base, 0).map_err(|error| {
+        state
+            .error_object
+            .take()
+            .unwrap_or_else(|| Val::Str(state.gc.intern_string(error.to_string().as_bytes())))
+    });
     restore_secure_range_call_state(
         state,
         call_base,
@@ -657,7 +683,6 @@ fn restore_secure_range_call_state(
             state.ci_overflow = false;
         }
         state.close_upvalues(call_base);
-        state.error_object = None;
     }
 
     state.top = call_base;
@@ -1413,5 +1438,63 @@ mod tests {
             state.call_stack[state.ci].taint.as_deref(),
             Some("CallerAddon")
         );
+    }
+
+    /// The host side of `callback_error_reporter`: passes each error to Lua.
+    fn collect_reported_error(state: &mut LuaState, error: Val) {
+        let name = state.gc.intern_string_static(b"collect");
+        let collect = state
+            .gc
+            .tables
+            .get(state.global)
+            .map(|global| global.get(Val::Str(name), &state.gc.string_arena))
+            .unwrap_or(Val::Nil);
+        let base = state.top;
+        state.ensure_stack(2);
+        state.stack_set(base, collect);
+        state.stack_set(base + 1, error);
+        state.top = base + 2;
+        state.call_function(base, 0).expect("collect failed");
+    }
+
+    #[test]
+    fn secureexecuterange_reports_every_failing_entry_and_continues() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.state_mut().callback_error_reporter = Some(collect_reported_error);
+        lua.exec(
+            r#"
+            local seen, visited, object = {}, 0, {}
+            function collect(e) seen[#seen + 1] = e end
+            secureexecuterange({ 1, 2, 3 }, function(key, value, extra)
+                visited = visited + 1
+                assert(extra == "extra")
+                if value == 1 then error(object) end
+                if value == 2 then local x; x.y = 1 end
+            end, "extra")
+            assert(visited == 3, visited)
+            assert(#seen == 2, #seen)
+            assert(seen[1] == object, "error object replaced")
+            assert(seen[2]:find("attempt to index"), seen[2])
+
+            local many = {}
+            for i = 1, 500 do many[i] = i end
+            secureexecuterange(many, function(key) error("entry " .. key, 0) end)
+            assert(#seen == 502 and seen[502] == "entry 500", seen[#seen])
+            "#,
+        )
+        .expect("script failed");
+    }
+
+    #[test]
+    fn secureexecuterange_without_a_reporter_still_visits_later_entries() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            local visited = 0
+            secureexecuterange({ 1, 2 }, function() visited = visited + 1; error("lost") end)
+            assert(visited == 2, visited)
+            "#,
+        )
+        .expect("script failed");
     }
 }
