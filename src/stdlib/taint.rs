@@ -550,7 +550,7 @@ fn secureexecuterange(state: &mut LuaState) -> LuaResult<u32> {
         args.push(key);
         args.push(value);
         args.extend(extra_args.iter().copied());
-        if let Err(error) = call_secure_range_callback(state, callback, &args) {
+        if let Err(error) = call_secure_range_callback(state, table_ref, callback, &args) {
             report_secure_range_error(state, error);
         }
     }
@@ -592,17 +592,17 @@ fn report_secure_range_error(state: &mut LuaState, error: Val) {
     state.top = top;
 }
 
-/// Calls one entry. `Err` holds the error object, as `pcall` returns it.
+/// Calls one entry with the caller's taint, plus the taint of the entry that
+/// `args` starts with. `Err` holds the error object, as `pcall` returns it.
 fn call_secure_range_callback(
     state: &mut LuaState,
+    table_ref: GcRef<Table>,
     callback: Val,
     args: &[Val],
 ) -> Result<(), Val> {
     let caller = SecureRangeCaller::capture(state);
     push_secure_range_call(state, callback, args);
-    if let Some(ci) = state.call_stack.get_mut(state.ci) {
-        ci.taint = None;
-    }
+    crate::vm::execute::propagate_slot_read_taint(state, table_ref, args[0]);
 
     state.error_object = None;
     let result = state
@@ -1519,6 +1519,48 @@ mod tests {
                 assert(not ok)
                 assert(message:find("Usage: secureexecuterange(table, callback)", 1, true), message)
             end
+            "#,
+        )
+        .expect("script failed");
+    }
+
+    #[test]
+    fn secureexecuterange_callbacks_run_with_the_callers_taint() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            debug.settaintmode("rw")
+            local seen = {}
+            local function note() seen[#seen + 1] = tostring((debug.getstacktaint())) end
+            local entries = { 1, 2 }
+            local function tainted_caller()
+                secureexecuterange(entries, note)
+                note()
+            end
+            debug.setobjecttaint(tainted_caller, "Addon")
+            tainted_caller()
+            assert(table.concat(seen, ",") == "Addon,Addon,Addon", "tainted caller: " .. table.concat(seen, ","))
+            "#,
+        )
+        .expect("script failed");
+    }
+
+    #[test]
+    fn secureexecuterange_taint_of_an_entry_covers_only_its_call() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            debug.settaintmode("rw")
+            local seen = {}
+            local function note(key) seen[key] = tostring((debug.getstacktaint())) end
+            entries = { "clean", "dirty", "clean" }
+            local function taint_second() entries[2] = "dirty" end
+            debug.setobjecttaint(taint_second, "Addon")
+            taint_second()
+            secureexecuterange(entries, note)
+            local after = tostring((debug.getstacktaint()))
+            local result = table.concat(seen, ",") .. ";" .. after
+            assert(result == "nil,Addon,nil;nil", result)
             "#,
         )
         .expect("script failed");
