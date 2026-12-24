@@ -823,24 +823,26 @@ impl Default for StringTable {
 // Static intern cache (pointer-keyed fast path)
 // ---------------------------------------------------------------------------
 
-/// Identity hasher for `usize` pointer keys.
+/// Multiplicative hasher for `usize` pointer keys and `GcRef` keys.
 ///
-/// Pointer addresses are already well-distributed across bucket space;
-/// rehashing them with SipHash would dominate the lookup cost we are
-/// trying to avoid. `write_usize` stores the address directly; other
-/// `write_*` calls are unused because the only key type is `usize`.
+/// SipHash would dominate the lookup cost, but the raw key is not a usable
+/// hash: hashbrown takes the bucket from the low bits and a 7-bit control
+/// tag from the top bits. User-space addresses all have zero top bits, and a
+/// `GcRef` (`index << 32 | generation`) has only the generation in its low
+/// bits. One multiply and shift puts the varying bits of a key in both places.
 #[derive(Default)]
-pub struct IdentityHasher(u64);
+pub struct MixHasher(u64);
 
-impl Hasher for IdentityHasher {
+impl Hasher for MixHasher {
     #[inline]
     fn finish(&self) -> u64 {
-        self.0
+        let mixed = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed ^ (mixed >> 32)
     }
 
     #[inline]
     fn write(&mut self, _bytes: &[u8]) {
-        // Only `write_usize` is exercised for `HashMap<usize, _>` keys.
+        // `usize` and `GcRef` keys use only `write_usize` and `write_u32`.
     }
 
     #[inline]
@@ -857,7 +859,7 @@ impl Hasher for IdentityHasher {
 /// Pointer-keyed cache mapping a `&'static [u8]` address to its interned
 /// `GcRef<LuaString>`. Entries are GC roots: they are marked during the
 /// mark phase and never swept.
-pub type StaticInternCache = HashMap<usize, GcRef<LuaString>, BuildHasherDefault<IdentityHasher>>;
+pub type StaticInternCache = HashMap<usize, GcRef<LuaString>, BuildHasherDefault<MixHasher>>;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -1429,22 +1431,50 @@ mod tests {
         assert_eq!(from_string, from_vec);
     }
 
-    // -- IdentityHasher tests --
+    // -- MixHasher tests --
 
-    #[test]
-    fn identity_hasher_returns_written_usize() {
-        use std::hash::Hasher;
-        let mut h = IdentityHasher::default();
-        h.write_usize(0xDEAD_BEEF);
-        assert_eq!(h.finish(), 0xDEAD_BEEF);
+    /// Counts the distinct control tags (top 7 bits) and the distinct buckets
+    /// of a 128-bucket map (low 7 bits): the parts of a hash hashbrown reads.
+    fn tags_and_buckets<K: std::hash::Hash>(keys: impl Iterator<Item = K>) -> (usize, usize) {
+        use std::collections::HashSet;
+        use std::hash::BuildHasher;
+
+        let build = BuildHasherDefault::<MixHasher>::default();
+        let hashes: Vec<u64> = keys.map(|key| build.hash_one(key)).collect();
+        let tags: HashSet<u64> = hashes.iter().map(|hash| hash >> 57).collect();
+        let buckets: HashSet<u64> = hashes.iter().map(|hash| hash & 127).collect();
+        (tags.len(), buckets.len())
     }
 
     #[test]
-    fn identity_hasher_ignores_byte_writes() {
-        use std::hash::Hasher;
-        let mut h = IdentityHasher::default();
-        h.write(&[1, 2, 3, 4]);
-        assert_eq!(h.finish(), 0, "write() should be a no-op");
+    fn mix_hasher_spreads_aligned_addresses() {
+        let addresses = (0..128_usize).map(|i| 0x55d0_0000_1000 + 16 * i);
+
+        let (tags, buckets) = tags_and_buckets(addresses);
+
+        assert!(tags > 32, "128 addresses gave {tags} distinct tags");
+        assert!(
+            buckets > 64,
+            "128 addresses gave {buckets} distinct buckets"
+        );
+    }
+
+    #[test]
+    fn mix_hasher_spreads_gc_refs_of_one_generation() {
+        let mut arena = Arena::new();
+        let mut table = StringTable::new();
+        let refs: Vec<_> = (0..128)
+            .map(|i| table.intern(format!("key_{i}").as_bytes(), &mut arena, Color::White0))
+            .collect();
+        assert!(refs.iter().all(|r| r.generation() == refs[0].generation()));
+
+        let (tags, buckets) = tags_and_buckets(refs.into_iter());
+
+        assert!(tags > 32, "128 GcRef keys gave {tags} distinct tags");
+        assert!(
+            buckets > 64,
+            "128 GcRef keys gave {buckets} distinct buckets"
+        );
     }
 
     #[test]
