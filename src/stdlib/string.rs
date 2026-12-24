@@ -664,6 +664,8 @@ fn format_with_spec(spec: &[u8], arg: &FormatArg) -> String {
     let space_sign = flags.contains(' ');
     let alt = flags.contains('#');
     let w = width.unwrap_or(0);
+    // C printf ignores the 0 flag of an integer conversion with a precision.
+    let pad_integer = pad_zero && precision.is_none();
 
     match *arg {
         FormatArg::Int(n) => {
@@ -676,32 +678,45 @@ fn format_with_spec(spec: &[u8], arg: &FormatArg) -> String {
             } else {
                 ""
             };
-            let abs = n.unsigned_abs();
-            let digits = format!("{abs}");
-            pad_number(sign, &digits, w, left_align, pad_zero)
+            let digits = with_min_digits(n.unsigned_abs().to_string(), precision);
+            pad_number(sign, &digits, w, left_align, pad_integer)
         }
         FormatArg::Uint(n) => {
-            let digits = format!("{n}");
-            pad_number("", &digits, w, left_align, pad_zero)
+            let digits = with_min_digits(n.to_string(), precision);
+            pad_number("", &digits, w, left_align, pad_integer)
         }
         FormatArg::Oct(n) => {
-            let digits = format!("{n:o}");
-            let prefix = if alt && n != 0 { "0" } else { "" };
-            pad_number(prefix, &digits, w, left_align, pad_zero)
+            let digits = with_min_digits(format!("{n:o}"), precision);
+            let prefix = if alt && !digits.starts_with('0') {
+                "0"
+            } else {
+                ""
+            };
+            pad_number(prefix, &digits, w, left_align, pad_integer)
         }
         FormatArg::Hex(n) => {
-            let digits = format!("{n:x}");
-            let prefix = if alt { "0x" } else { "" };
-            pad_number(prefix, &digits, w, left_align, pad_zero)
+            let digits = with_min_digits(format!("{n:x}"), precision);
+            let prefix = if alt && n != 0 { "0x" } else { "" };
+            pad_number(prefix, &digits, w, left_align, pad_integer)
         }
         FormatArg::HexUpper(n) => {
-            let digits = format!("{n:X}");
-            let prefix = if alt { "0X" } else { "" };
-            pad_number(prefix, &digits, w, left_align, pad_zero)
+            let digits = with_min_digits(format!("{n:X}"), precision);
+            let prefix = if alt && n != 0 { "0X" } else { "" };
+            pad_number(prefix, &digits, w, left_align, pad_integer)
         }
         FormatArg::Float(n) => format_float(
             n, &chars, w, precision, left_align, pad_zero, plus_sign, space_sign,
         ),
+    }
+}
+
+/// The precision of an integer conversion is its minimum number of digits.
+/// Zero with precision 0 has no digits.
+fn with_min_digits(digits: String, precision: Option<usize>) -> String {
+    match precision {
+        Some(0) if digits == "0" => String::new(),
+        Some(min_digits) => format!("{digits:0>min_digits$}"),
+        None => digits,
     }
 }
 
@@ -2192,6 +2207,50 @@ mod tests {
             decode_bytes(&state, state.stack_get(result_start)),
             vec![0xed, 0xa0]
         );
+    }
+
+    #[test]
+    fn format_integer_precision_is_the_minimum_number_of_digits() {
+        // Expected values: C printf.
+        let cases = [
+            ("%.2x", 0.0, "00"),
+            ("%.2x", 10.0, "0a"),
+            ("%.2X", 171.0, "AB"),
+            ("%.2x", 4096.0, "1000"),
+            ("%.3d", 7.0, "007"),
+            ("%.3d", -7.0, "-007"),
+            ("%.2i", 5.0, "05"),
+            ("%.2u", 5.0, "05"),
+            ("%.2o", 7.0, "07"),
+            ("%5.3d", 7.0, "  007"),
+            ("%-5.2x", 10.0, "0a   "),
+            ("%05.3d", 7.0, "  007"),
+            ("%05d", 7.0, "00007"),
+            ("%+.3d", 7.0, "+007"),
+            ("%-6.3d", -7.0, "-007  "),
+            ("%.0d", 0.0, ""),
+            ("%.d", 0.0, ""),
+            ("%.0x", 0.0, ""),
+            ("%3.0d", 0.0, "   "),
+            ("%+.0d", 0.0, "+"),
+            ("%.0d", 5.0, "5"),
+            ("%#.4x", 10.0, "0x000a"),
+            ("%#x", 0.0, "0"),
+            ("%#.3o", 8.0, "010"),
+            ("%#.0o", 0.0, "0"),
+        ];
+        for (format, value, expected) in cases {
+            let mut state = LuaState::new();
+            let args = [string_val(&mut state, format), Val::Num(value)];
+            set_args(&mut state, &args);
+            let result_start = state.top;
+            assert_eq!(str_format(&mut state).expect("string.format failed"), 1);
+            assert_eq!(
+                decode_string(&state, state.stack_get(result_start)),
+                expected,
+                "{format} of {value}"
+            );
+        }
     }
 
     #[test]
