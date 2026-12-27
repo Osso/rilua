@@ -152,6 +152,7 @@ fn set_field(state: &mut LuaState, table_ref: GcRef<Table>, key: &str, val: Val)
         .get_mut(table_ref)
         .ok_or_else(|| simple_error("package: table not found".into()))?;
     table.raw_set(Val::Str(key_ref), val, &state.gc.string_arena)?;
+    state.gc.barrier_back(table_ref);
     Ok(())
 }
 
@@ -191,12 +192,7 @@ fn find_or_create_table(
             Val::Nil => {
                 // Create a new intermediate table.
                 let new_table = state.gc.alloc_table(Table::new());
-                let table = state
-                    .gc
-                    .tables
-                    .get_mut(current)
-                    .ok_or_else(|| simple_error("package: table not found".into()))?;
-                table.raw_set(key, Val::Table(new_table), &state.gc.string_arena)?;
+                set_field(state, current, part, Val::Table(new_table))?;
                 current = new_table;
             }
             _ => {
@@ -581,19 +577,7 @@ pub fn ll_require(state: &mut LuaState) -> LuaResult<u32> {
     };
 
     // 4. Set sentinel in package.loaded[name].
-    {
-        let name_key = state.gc.intern_string(name.as_bytes());
-        let loaded_t = state
-            .gc
-            .tables
-            .get_mut(loaded)
-            .ok_or_else(|| simple_error("package.loaded table not found".into()))?;
-        loaded_t.raw_set(
-            Val::Str(name_key),
-            Val::LightUserdata(SENTINEL),
-            &state.gc.string_arena,
-        )?;
-    }
+    set_field(state, loaded, &name, Val::LightUserdata(SENTINEL))?;
 
     // 5. Iterate loaders.
     let mut error_msg = String::new();
@@ -667,13 +651,7 @@ pub fn ll_require(state: &mut LuaState) -> LuaResult<u32> {
 
     // 7. If non-nil return, set package.loaded[name] = result.
     if !module_result.is_nil() {
-        let name_key = state.gc.intern_string(name.as_bytes());
-        let loaded_t = state
-            .gc
-            .tables
-            .get_mut(loaded)
-            .ok_or_else(|| simple_error("package.loaded table not found".into()))?;
-        loaded_t.raw_set(Val::Str(name_key), module_result, &state.gc.string_arena)?;
+        set_field(state, loaded, &name, module_result)?;
     }
 
     // 8. Read package.loaded[name] -- if still sentinel, set to true.
@@ -744,13 +722,7 @@ pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
         // Create the module table in the global namespace.
         let t = find_or_create_table(state, state.global, &name)?;
         // Store in package.loaded.
-        let name_key = state.gc.intern_string(name.as_bytes());
-        let loaded_t = state
-            .gc
-            .tables
-            .get_mut(loaded)
-            .ok_or_else(|| simple_error("package.loaded table not found".into()))?;
-        loaded_t.raw_set(Val::Str(name_key), Val::Table(t), &state.gc.string_arena)?;
+        set_field(state, loaded, &name, Val::Table(t))?;
         t
     };
 
@@ -857,22 +829,12 @@ pub fn ll_seeall(state: &mut LuaState) -> LuaResult<u32> {
             .get_mut(table_ref)
             .ok_or_else(|| simple_error("package.seeall: table not found".into()))?;
         t.set_metatable(Some(mt));
+        state.gc.barrier_back(table_ref);
         mt
     };
 
     // Set __index = _G.
-    let index_key = state.gc.intern_string_static(b"__index");
-    let global = state.global;
-    let mt_table = state
-        .gc
-        .tables
-        .get_mut(mt_ref)
-        .ok_or_else(|| simple_error("package.seeall: metatable not found".into()))?;
-    mt_table.raw_set(
-        Val::Str(index_key),
-        Val::Table(global),
-        &state.gc.string_arena,
-    )?;
+    set_field(state, mt_ref, "__index", Val::Table(state.global))?;
 
     Ok(0)
 }

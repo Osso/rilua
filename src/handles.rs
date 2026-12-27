@@ -117,6 +117,7 @@ impl Table {
             })
         })?;
         table.set_metatable(mt.map(|t| t.0));
+        state.gc.barrier_back(self.0);
         Ok(())
     }
 
@@ -191,6 +192,9 @@ impl AnyUserData {
             })
         })?;
         ud.set_metatable(mt.map(|t| t.0));
+        if let Some(mt) = mt {
+            state.gc.barrier_userdata(self.0, mt.0);
+        }
         Ok(())
     }
 

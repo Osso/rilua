@@ -630,6 +630,7 @@ pub fn db_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
                 .get_mut(r)
                 .ok_or_else(|| simple_error("table not found".into()))?;
             t.set_metatable(mt_ref);
+            state.gc.barrier_back(r);
         }
         Val::Userdata(r) => {
             let ud = state
@@ -638,6 +639,9 @@ pub fn db_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
                 .get_mut(r)
                 .ok_or_else(|| simple_error("userdata not found".into()))?;
             ud.set_metatable(mt_ref);
+            if let Some(mt) = mt_ref {
+                state.gc.barrier_userdata(r, mt);
+            }
         }
         _ => {
             let tag = crate::vm::metatable::type_tag(obj);
@@ -710,6 +714,7 @@ pub fn db_setfenv(state: &mut LuaState) -> LuaResult<u32> {
                 simple_error("'setfenv' cannot change environment of given object".into())
             })?;
             ud.set_env(Some(new_env));
+            state.gc.barrier_userdata(r, new_env);
         }
         Val::Thread(r) => {
             // For the active thread, set state.global directly.

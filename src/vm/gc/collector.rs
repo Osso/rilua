@@ -403,9 +403,7 @@ impl Gc {
 
     /// Marks GC-internal roots: type metatables, tm_names, type names, static intern cache.
     fn mark_gc_roots(&mut self) {
-        for r in self.type_metatables.into_iter().flatten() {
-            self.mark_table(r);
-        }
+        self.mark_type_metatables();
         for r in self.tm_names.into_iter().flatten() {
             self.mark_string(r);
         }
@@ -417,6 +415,12 @@ impl Gc {
             self.static_intern_cache.values().copied().collect();
         for r in static_refs {
             self.mark_string(r);
+        }
+    }
+
+    fn mark_type_metatables(&mut self) {
+        for r in self.type_metatables.into_iter().flatten() {
+            self.mark_table(r);
         }
     }
 
@@ -1261,6 +1265,13 @@ impl Gc {
         }
     }
 
+    /// Barrier for a metatable or an environment that was written into a userdata.
+    pub(crate) fn barrier_userdata(&mut self, userdata: GcRef<Userdata>, table: GcRef<Table>) {
+        if let Some(color) = self.userdata.color(userdata) {
+            self.barrier_forward_val(color, Val::Table(table));
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Memory tracking
     // -----------------------------------------------------------------------
@@ -1733,7 +1744,17 @@ impl LuaState {
     /// running thread (line 536 in lgc.c). We do this before calling
     /// `Gc::atomic()` so the main thread's current stack values are
     /// marked before the final propagation.
+    ///
+    /// The global tables of the running thread and of its resumers and the
+    /// metatables of the basic types have no write barrier: PUC-Rio also marks
+    /// them again here (`traversestack` and `markmt`).
     fn traverse_main_thread_for_atomic(&mut self) {
+        self.gc.mark_type_metatables();
+        self.gc.mark_table(self.global);
+        for saved in &self.saved_threads {
+            self.gc.mark_table(saved.global);
+        }
+
         let top = self.top;
         for i in 0..top {
             let val = self.stack[i];

@@ -72,7 +72,7 @@ impl Color {
 }
 
 #[cfg(test)]
-mod closure_barrier_tests;
+mod write_barrier_tests;
 
 #[cfg(test)]
 mod tests {
