@@ -1741,19 +1741,18 @@ fn set_func_env(
         ));
     };
 
-    let cl = state.gc.closures.get_mut(closure_ref).ok_or_else(|| {
-        simple_error("'setfenv' cannot change environment of given object".to_string())
-    })?;
-
-    match cl {
-        crate::vm::closure::Closure::Lua(lua_cl) => {
-            lua_cl.env = new_env;
-            Ok(())
-        }
-        crate::vm::closure::Closure::Rust(_) => Err(simple_error(
+    let is_lua = state
+        .gc
+        .closures
+        .get(closure_ref)
+        .is_some_and(crate::vm::closure::Closure::is_lua);
+    if !is_lua {
+        return Err(simple_error(
             "'setfenv' cannot change environment of given object".to_string(),
-        )),
+        ));
     }
+    state.gc.set_closure_env(closure_ref, new_env);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

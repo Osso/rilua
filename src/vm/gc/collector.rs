@@ -1241,6 +1241,26 @@ impl Gc {
         }
     }
 
+    /// Sets the environment of a closure. Returns false if the closure is collected.
+    pub fn set_closure_env(&mut self, closure: GcRef<Closure>, env: GcRef<Table>) -> bool {
+        match self.closures.get_mut(closure) {
+            Some(Closure::Lua(lua)) => lua.env = env,
+            Some(Closure::Rust(rust)) => rust.env = Some(env),
+            None => return false,
+        }
+        if let Some(color) = self.closures.color(closure) {
+            self.barrier_forward_val(color, Val::Table(env));
+        }
+        true
+    }
+
+    /// Barrier for a value that was written into an upvalue.
+    pub(crate) fn barrier_upvalue(&mut self, upvalue: GcRef<Upvalue>, value: Val) {
+        if let Some(color) = self.upvalues.color(upvalue) {
+            self.barrier_forward_val(color, value);
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Memory tracking
     // -----------------------------------------------------------------------

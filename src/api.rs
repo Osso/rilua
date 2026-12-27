@@ -289,22 +289,7 @@ pub trait LuaApiMut: LuaApi {
     /// Returns an error if `func` is not a Lua closure (C/Rust closures
     /// reject env changes, matching PUC-Rio behavior).
     fn set_fenv(&mut self, func: &Function, env: &Table) -> LuaResult<()> {
-        let env_ref = env.gc_ref();
-        let state = self.state_mut();
-        let closure = state
-            .gc
-            .closures
-            .get_mut(func.gc_ref())
-            .ok_or_else(|| RuntimeError::new("setfenv: invalid function handle"))?;
-        match closure {
-            Closure::Lua(lua_cl) => {
-                lua_cl.env = env_ref;
-                Ok(())
-            }
-            Closure::Rust(_) => Err(LuaError::Runtime(RuntimeError::new(
-                "'setfenv' cannot change environment of given object",
-            ))),
-        }
+        state_set_fenv(self.state_mut(), func, env)
     }
 
     /// Returns the function environment of a Lua closure.
@@ -368,21 +353,18 @@ pub trait LuaApiMut: LuaApi {
 /// have `&mut LuaState` (e.g. inside a `RustFn` handler or a `with_state`
 /// closure, where the full `Lua` handle is not reachable).
 pub fn state_set_fenv(state: &mut LuaState, func: &Function, env: &Table) -> LuaResult<()> {
-    let env_ref = env.gc_ref();
     let closure = state
         .gc
         .closures
-        .get_mut(func.gc_ref())
+        .get(func.gc_ref())
         .ok_or_else(|| RuntimeError::new("setfenv: invalid function handle"))?;
-    match closure {
-        Closure::Lua(lua_cl) => {
-            lua_cl.env = env_ref;
-            Ok(())
-        }
-        Closure::Rust(_) => Err(LuaError::Runtime(RuntimeError::new(
+    if !closure.is_lua() {
+        return Err(LuaError::Runtime(RuntimeError::new(
             "'setfenv' cannot change environment of given object",
-        ))),
+        )));
     }
+    state.gc.set_closure_env(func.gc_ref(), env.gc_ref());
+    Ok(())
 }
 
 /// Returns the function environment of a Lua closure via raw state access.

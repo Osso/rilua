@@ -1304,6 +1304,8 @@ impl LuaState {
         for &(uv_ref, _) in &suspended {
             if let Some(uv) = self.gc.upvalues.get_mut(uv_ref) {
                 uv.close(&self.stack);
+                let captured = uv.get(&self.stack);
+                self.gc.barrier_upvalue(uv_ref, captured);
             }
         }
 

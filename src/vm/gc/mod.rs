@@ -72,6 +72,9 @@ impl Color {
 }
 
 #[cfg(test)]
+mod closure_barrier_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

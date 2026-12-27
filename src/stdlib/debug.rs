@@ -699,12 +699,10 @@ pub fn db_setfenv(state: &mut LuaState) -> LuaResult<u32> {
 
     match obj {
         Val::Function(r) => {
-            let cl = state.gc.closures.get_mut(r).ok_or_else(|| {
-                simple_error("'setfenv' cannot change environment of given object".into())
-            })?;
-            match cl {
-                Closure::Lua(lcl) => lcl.env = new_env,
-                Closure::Rust(rcl) => rcl.env = Some(new_env),
+            if !state.gc.set_closure_env(r, new_env) {
+                return Err(simple_error(
+                    "'setfenv' cannot change environment of given object".into(),
+                ));
             }
         }
         Val::Userdata(r) => {
@@ -1482,6 +1480,7 @@ pub fn db_setupvalue(state: &mut LuaState) -> LuaResult<u32> {
     if let Some(uv) = state.gc.upvalues.get_mut(uv_ref) {
         uv.set(&mut state.stack, new_val);
     }
+    state.gc.barrier_upvalue(uv_ref, new_val);
 
     let name_ref = state.gc.intern_string(uv_name.as_bytes());
     state.push(Val::Str(name_ref));

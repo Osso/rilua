@@ -789,9 +789,13 @@ pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
         let func_idx = state.call_stack[caller_ci].func;
         let func_val = state.stack_get(func_idx);
         if let Val::Function(closure_ref) = func_val
-            && let Some(Closure::Lua(lua_cl)) = state.gc.closures.get_mut(closure_ref)
+            && state
+                .gc
+                .closures
+                .get(closure_ref)
+                .is_some_and(Closure::is_lua)
         {
-            lua_cl.env = module_table;
+            state.gc.set_closure_env(closure_ref, module_table);
         }
     }
 
