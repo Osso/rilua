@@ -31,7 +31,7 @@ fn is_marked(lua: &Lua, target: Val) -> bool {
         Val::Userdata(r) => gc.userdata.color(r),
         _ => None,
     };
-    in_mark_phase(lua) && color.is_some_and(|color| color.is_black())
+    in_mark_phase(lua) && color.is_some_and(super::Color::is_black)
 }
 
 fn with_marked_target(setup: &str) -> LuaResult<Lua> {
