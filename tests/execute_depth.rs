@@ -32,8 +32,20 @@ fn lua_with_host() -> LuaResult<Lua> {
     Ok(lua)
 }
 
+/// A debug build needs more than 8 MiB of Rust stack for 200 levels; a release build passes with 1 MiB.
+const RECURSION_STACK_BYTES: usize = 16 << 20;
+
 #[test]
-fn recursion_through_a_host_call_is_a_lua_error() -> LuaResult<()> {
+fn recursion_through_a_host_call_is_a_lua_error() {
+    std::thread::Builder::new()
+        .stack_size(RECURSION_STACK_BYTES)
+        .spawn(|| recurse_through_a_host_call().unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn recurse_through_a_host_call() -> LuaResult<()> {
     let mut lua = lua_with_host()?;
     lua.exec(
         r#"
