@@ -591,15 +591,18 @@ impl LuaState {
     /// - `LUAI_MAXCCALLS` (200): throw recoverable "stack overflow"
     /// - `LUAI_MAXCCALLS + LUAI_MAXCCALLS/8` (225): unrecoverable error
     ///   Calls between 201-224 are allowed as headroom for error handlers.
+    ///
+    /// `caller_level` is the frame that the error names: 0 before `precall`
+    /// pushed the frame of the callee, 1 after it.
     #[inline(always)]
-    fn check_stack_overflow(&self) -> LuaResult<()> {
+    fn check_stack_overflow(&self, caller_level: u32) -> LuaResult<()> {
         if self.call_depth >= MAXCCALLS {
             let hard_limit = MAXCCALLS + (MAXCCALLS >> 3);
             if self.call_depth >= hard_limit {
                 return Err(runtime_error_simple("stack overflow"));
             }
             if self.call_depth == MAXCCALLS {
-                let where_prefix = get_where(self, 0);
+                let where_prefix = get_where(self, caller_level);
                 return Err(LuaError::Runtime(RuntimeError {
                     message: format!("{where_prefix}stack overflow"),
                     level: 0,
@@ -624,9 +627,9 @@ impl LuaState {
         self.n_ccalls += 1;
         self.call_depth += 1;
         let result = (|| {
-            self.check_stack_overflow()?;
+            self.check_stack_overflow(0)?;
             match self.precall(func_idx, num_results)? {
-                CallResult::Lua => execute(self),
+                CallResult::Lua => execute_counted(self),
                 CallResult::Rust => Ok(()),
             }
         })();
@@ -647,9 +650,9 @@ impl LuaState {
         self.n_ccalls += 1;
         self.call_depth += 1;
         let result = (|| {
-            self.check_stack_overflow()?;
+            self.check_stack_overflow(0)?;
             match self.precall_with_taint(func_idx, num_results, Some(taint))? {
-                CallResult::Lua => execute(self),
+                CallResult::Lua => execute_counted(self),
                 CallResult::Rust => Ok(()),
             }
         })();
@@ -1390,7 +1393,7 @@ fn current_lua_env(state: &LuaState, closure_ref: GcRef<Closure>) -> Option<GcRe
 /// Runs one generic-for iterator call, preserving the caller frame on return.
 #[inline(always)]
 fn call_tfor_once(state: &mut LuaState, ra: usize, cb: usize, c: i32) -> LuaResult<()> {
-    state.check_stack_overflow()?;
+    state.check_stack_overflow(0)?;
     if state.try_leaf_tfor(ra, cb, c)? {
         return Ok(());
     }
@@ -1400,7 +1403,7 @@ fn call_tfor_once(state: &mut LuaState, ra: usize, cb: usize, c: i32) -> LuaResu
         return Ok(());
     }
     match state.precall(cb, c)? {
-        CallResult::Lua => execute(state),
+        CallResult::Lua => execute_counted(state),
         CallResult::Rust => Ok(()),
     }
 }
@@ -1412,7 +1415,21 @@ fn call_tfor_once(state: &mut LuaState, ra: usize, cb: usize, c: i32) -> LuaResu
 /// a non-Lua caller (ci == 0 or a Rust frame).
 ///
 /// Returns when the outermost Lua call returns.
+///
+/// Counts one level of `call_depth`, as `luaD_call` does: a host function that
+/// calls `precall` and `execute` itself is recursion on the Rust stack too. It
+/// is not a yield boundary, so `n_ccalls` stays.
 pub fn execute(state: &mut LuaState) -> LuaResult<()> {
+    state.call_depth += 1;
+    let result = state
+        .check_stack_overflow(1)
+        .and_then(|()| execute_counted(state));
+    state.call_depth -= 1;
+    result
+}
+
+/// `execute` for callers in the VM that have counted this level already.
+fn execute_counted(state: &mut LuaState) -> LuaResult<()> {
     if state.has_execution_watchdog() {
         execute_inner::<true>(state)
     } else {

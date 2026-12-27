@@ -16,6 +16,7 @@ and this project adheres to
 
 ### Fixed
 
+- Count the direct `execute` calls of Rust hosts, `Lua::call_function` and coroutine bodies in the limit of 200 nested calls. Endless recursion through them is a Lua "stack overflow" error now and no longer ends the process.
 - Close escaped upvalues before reusing stack slots after failed host calls, load readers, error handlers, finalizers, and test-library remote calls; recover `exec` through the host call boundary.
 - Key closure taint by weak closure references so collection clears stamps and slot reuse cannot inherit taint.
 - Evaluate secret booleans through guarded conditional, equality, and standard-library boolean paths; reject tainted inspection before identity shortcuts. Other secret payloads remain opaque.

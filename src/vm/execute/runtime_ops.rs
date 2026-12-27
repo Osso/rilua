@@ -164,9 +164,9 @@ fn call_order_tm(state: &mut LuaState, lhs: Val, rhs: Val, event: TMS) -> LuaRes
 
     state.call_depth += 1;
     let cmp_result = (|| {
-        state.check_stack_overflow()?;
+        state.check_stack_overflow(0)?;
         match state.precall(call_base, 1)? {
-            CallResult::Lua => super::execute(state),
+            CallResult::Lua => super::execute_counted(state),
             CallResult::Rust => Ok(()),
         }
     })();
