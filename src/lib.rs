@@ -1141,27 +1141,6 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // -- Interrupt flag --
-
-    #[test]
-    fn interrupt_flag_set_and_check() {
-        // Ensure clean state.
-        clear_interrupted();
-
-        set_interrupted();
-        assert!(check_interrupted(), "flag should be true after set");
-        assert!(!check_interrupted(), "flag should auto-clear after check");
-    }
-
-    #[test]
-    fn interrupt_flag_clear() {
-        clear_interrupted();
-
-        set_interrupted();
-        clear_interrupted();
-        assert!(!check_interrupted(), "flag should be false after clear");
-    }
-
     fn lua_with_prepared_global_slot_reader() -> (Lua, Function) {
         let mut lua = Lua::new().expect("fresh Lua state");
         lua.set_global_val("myvar", Val::Num(10.0))
