@@ -372,7 +372,8 @@ impl fmt::Display for Val {
 // ---------------------------------------------------------------------------
 
 /// The clients' text for a NaN (Windows C runtime). `0/0` on x86 makes the
-/// default NaN, which has the sign bit.
+/// default NaN, which has the sign bit. The texts are INFERRED (clean-room 420,
+/// section A 4).
 pub(crate) fn nan_text(n: f64) -> &'static str {
     if n.is_sign_negative() {
         "-nan(ind)"
