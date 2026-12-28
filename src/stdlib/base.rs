@@ -570,17 +570,6 @@ pub fn lua_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
         None,
         crate::table_security::TableAccess::Index,
     )?;
-    if state
-        .gc
-        .tables
-        .get(table_ref)
-        .is_some_and(Table::is_read_only)
-    {
-        return Err(crate::error::runtime_error(
-            "attempt to modify a read-only table",
-        ));
-    }
-
     // Validate second argument is nil or table.
     let new_mt = match mt_val {
         Val::Nil => None,
@@ -604,6 +593,17 @@ pub fn lua_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
                 "cannot change a protected metatable".to_string(),
             ));
         }
+    }
+
+    if state
+        .gc
+        .tables
+        .get(table_ref)
+        .is_some_and(Table::is_read_only)
+    {
+        return Err(crate::error::runtime_error(
+            "attempted to replace metatable of a frozen table",
+        ));
     }
 
     // Set the metatable.

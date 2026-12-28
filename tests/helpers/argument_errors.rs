@@ -140,3 +140,30 @@ fn setfenv_rejects_a_function_whose_old_environment_is_protected() {
         assert(e == "chunk:1: 'setfenv' cannot change environment of given object", e)
     "#);
 }
+
+fn freeze(state: &mut LuaState) -> LuaResult<u32> {
+    let value = state.stack_get(state.base);
+    let rilua::Val::Table(table) = value else {
+        return Err(arg_error(state, 1, "table expected"));
+    };
+    state.gc.tables.get_mut(table).unwrap().make_read_only();
+    state.push(value);
+    Ok(1)
+}
+
+#[test]
+fn a_frozen_table_keeps_its_metatable_after_the_other_checks() {
+    let mut lua = Lua::new().unwrap();
+    lua.register_function("freeze", freeze).unwrap();
+    lua.exec(
+        r#"
+        local function message(t, mt) local ok, e = pcall(setmetatable, t, mt) assert(not ok) return e end
+        local frozen = freeze({})
+        assert(message(frozen, {}) == "attempted to replace metatable of a frozen table")
+        assert(message(frozen, 1) == "bad argument #2 to '?' (nil or table expected)")
+        local protected = freeze(setmetatable({}, { __metatable = false }))
+        assert(message(protected, {}) == "cannot change a protected metatable")
+    "#,
+    )
+    .unwrap();
+}
