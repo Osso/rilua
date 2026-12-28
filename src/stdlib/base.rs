@@ -9,6 +9,7 @@ use crate::stdlib::arg_error;
 use crate::table_security::{BOOLEAN_TEST, checked_secret_equality, checked_truthiness};
 use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::execute;
+use crate::vm::gc::arena::GcRef;
 use crate::vm::metatable::{self, val_raw_equal};
 use crate::vm::state::LuaState;
 use crate::vm::table::Table;
@@ -1623,7 +1624,7 @@ pub fn lua_getfenv(state: &mut LuaState) -> LuaResult<u32> {
             let level = n as i64;
             if level == 0 {
                 // Level 0: return the thread's global environment.
-                state.push(Val::Table(state.global));
+                push_visible_environment(state, state.global);
                 return Ok(1);
             }
             get_func_at_level(state, level as u32)?
@@ -1634,18 +1635,54 @@ pub fn lua_getfenv(state: &mut LuaState) -> LuaResult<u32> {
         }
     };
 
-    // For Rust functions, return the global environment.
-    // For Lua functions, return the closure's environment.
-    if let Val::Function(r) = func_val {
-        let env = state.gc.closures.get(r).map(|cl| match cl {
-            crate::vm::closure::Closure::Lua(lua_cl) => lua_cl.env,
-            crate::vm::closure::Closure::Rust(_) => state.global,
-        });
-        state.push(Val::Table(env.unwrap_or(state.global)));
-    } else {
-        state.push(Val::Table(state.global));
-    }
+    let env = function_environment(state, func_val);
+    push_visible_environment(state, env);
     Ok(1)
+}
+
+/// The environment of a Lua function; the thread's globals for any other value.
+fn function_environment(state: &LuaState, func_val: Val) -> GcRef<Table> {
+    let Val::Function(r) = func_val else {
+        return state.global;
+    };
+    match state.gc.closures.get(r) {
+        Some(crate::vm::closure::Closure::Lua(lua_cl)) => lua_cl.env,
+        _ => state.global,
+    }
+}
+
+/// The raw `__environment` field of the metatable of `env`, if it is not nil.
+/// A table with this field hides itself from `getfenv` and forbids `setfenv`.
+fn environment_protection(state: &mut LuaState, env: GcRef<Table>) -> Option<Val> {
+    let mt = state.gc.tables.get(env).and_then(Table::metatable)?;
+    let key = state.gc.intern_string_static(b"__environment");
+    let value = state
+        .gc
+        .tables
+        .get(mt)?
+        .get_str(key, &state.gc.string_arena);
+    (!value.is_nil()).then_some(value)
+}
+
+/// Pushes what `getfenv` shows for `env`.
+fn push_visible_environment(state: &mut LuaState, env: GcRef<Table>) {
+    let visible = environment_protection(state, env).unwrap_or(Val::Table(env));
+    state.push(visible);
+}
+
+/// An error of `setfenv`, at the position of the direct Lua caller.
+fn setfenv_error(state: &LuaState, message: &str) -> LuaError {
+    simple_error(format!("{}{message}", execute::get_where(state, 1)))
+}
+
+fn ensure_environment_unprotected(state: &mut LuaState, old_env: GcRef<Table>) -> LuaResult<()> {
+    if environment_protection(state, old_env).is_some() {
+        return Err(setfenv_error(
+            state,
+            "cannot change a protected environment",
+        ));
+    }
+    Ok(())
 }
 
 /// Implements Lua's `setfenv(f, table)`.
@@ -1668,6 +1705,7 @@ pub fn lua_setfenv(state: &mut LuaState) -> LuaResult<u32> {
             #[allow(clippy::cast_possible_truncation)]
             let level = n as i64;
             if level == 0 {
+                ensure_environment_unprotected(state, state.global)?;
                 // Change thread's global environment.
                 state.global = new_env;
                 return Ok(0);
@@ -1710,27 +1748,26 @@ fn get_func_at_level(state: &LuaState, level: u32) -> LuaResult<Val> {
 }
 
 /// Sets the environment of a function value.
-fn set_func_env(
-    state: &mut LuaState,
-    func_val: Val,
-    new_env: crate::vm::gc::arena::GcRef<Table>,
-) -> LuaResult<()> {
-    let Val::Function(closure_ref) = func_val else {
-        return Err(simple_error(
-            "'setfenv' cannot change environment of given object".to_string(),
+fn set_func_env(state: &mut LuaState, func_val: Val, new_env: GcRef<Table>) -> LuaResult<()> {
+    // The old environment decides; the new table is not tested.
+    let old_env = function_environment(state, func_val);
+    ensure_environment_unprotected(state, old_env)?;
+
+    let lua_closure = match func_val {
+        Val::Function(r) => state
+            .gc
+            .closures
+            .get(r)
+            .is_some_and(crate::vm::closure::Closure::is_lua)
+            .then_some(r),
+        _ => None,
+    };
+    let Some(closure_ref) = lua_closure else {
+        return Err(setfenv_error(
+            state,
+            "'setfenv' cannot change environment of given object",
         ));
     };
-
-    let is_lua = state
-        .gc
-        .closures
-        .get(closure_ref)
-        .is_some_and(crate::vm::closure::Closure::is_lua);
-    if !is_lua {
-        return Err(simple_error(
-            "'setfenv' cannot change environment of given object".to_string(),
-        ));
-    }
     state.gc.set_closure_env(closure_ref, new_env);
     Ok(())
 }

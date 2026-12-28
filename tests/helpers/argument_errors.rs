@@ -101,3 +101,42 @@ fn a_failed_pairs_call_names_pairs_and_its_caller() {
         assert(e:find("^chunk:1: bad argument #1 to "), e)
     "#);
 }
+
+#[test]
+fn getfenv_shows_the_environment_field_of_a_protected_environment() {
+    run(r#"
+        local function with(value)
+            local f = function() end
+            local env = setmetatable({}, { __environment = value })
+            setfenv(f, env)
+            return f, env
+        end
+        local shown = {}
+        assert(getfenv((with(shown))) == shown)
+        local function never() error("called") end
+        assert(getfenv((with(never))) == never)
+        assert(getfenv((with(false))) == false)
+        local f, env = with(nil)
+        assert(getfenv(f) == env)
+    "#);
+}
+
+#[test]
+fn setfenv_rejects_a_function_whose_old_environment_is_protected() {
+    run(r#"
+        local expected = "chunk:1: cannot change a protected environment"
+        for _, value in ipairs({ false, "locked" }) do
+            local f = function() end
+            local protected = setmetatable({}, { __environment = value })
+            -- The new table is not tested.
+            assert(setfenv(f, protected) == f)
+            local e = message(function() setfenv(f, {}) end)
+            assert(e == expected, e)
+            -- Argument 2 is checked first.
+            e = message(function() setfenv(f, 1) end)
+            assert(e == "chunk:1: bad argument #2 to 'setfenv' (table expected)", e)
+        end
+        local e = message(function() setfenv(print, {}) end)
+        assert(e == "chunk:1: 'setfenv' cannot change environment of given object", e)
+    "#);
+}
