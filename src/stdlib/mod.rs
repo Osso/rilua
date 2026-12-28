@@ -554,8 +554,23 @@ pub fn get_registry_metatable(state: &mut LuaState, name: &str) -> Option<GcRef<
 /// method calls by decrementing `narg` and using "calling 'name' on bad self"
 /// for self-argument errors.
 ///
-/// Matches PUC-Rio's `luaL_argerror` from `lauxlib.c`.
+/// Matches PUC-Rio's `luaL_argerror` from `lauxlib.c`: the message starts with
+/// `luaL_where(1)`, the position of the direct caller, which is empty when that
+/// caller is not a Lua function.
+///
+/// The frame of the failing function must be the current one. A leaf call has
+/// no frame, so a leaf function returns `LEAF_FALLBACK_RESULT` before it calls
+/// this.
 pub fn arg_error(state: &LuaState, narg: usize, msg: &str) -> LuaError {
+    // `luaL_argerror` without a function (`lua_getstack` fails): no name.
+    if state.ci == 0 {
+        return LuaError::Runtime(RuntimeError {
+            message: format!("bad argument #{narg} ({msg})"),
+            level: 0,
+            traceback: vec![],
+        });
+    }
+
     let name_info = debug_info::getfuncname(state, state.ci, &state.gc.string_arena);
 
     let message = match name_info {
@@ -575,8 +590,9 @@ pub fn arg_error(state: &LuaState, narg: usize, msg: &str) -> LuaError {
         }
     };
 
+    let position = crate::vm::execute::get_where(state, 1);
     LuaError::Runtime(RuntimeError {
-        message,
+        message: format!("{position}{message}"),
         level: 0,
         traceback: vec![],
     })

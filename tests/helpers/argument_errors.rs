@@ -1,0 +1,65 @@
+//! Position, name and number of argument errors.
+
+use rilua::stdlib::arg_error;
+use rilua::vm::state::LuaState;
+use rilua::{Lua, LuaApi, LuaApiMut, LuaResult};
+
+fn check(state: &mut LuaState) -> LuaResult<u32> {
+    Err(arg_error(state, 2, "boom"))
+}
+
+fn check_self(state: &mut LuaState) -> LuaResult<u32> {
+    Err(arg_error(state, 1, "boom"))
+}
+
+#[test]
+fn an_error_outside_every_call_has_no_name() {
+    let mut lua = Lua::new().unwrap();
+    let error = check(lua.state_mut()).unwrap_err();
+    assert_eq!(error.to_string(), "bad argument #2 (boom)");
+}
+
+/// Runs `script` as the chunk `chunk`; `message(f)` gives the error of `f()`.
+fn run(script: &str) {
+    let mut lua = Lua::new().unwrap();
+    lua.register_function("check", check).unwrap();
+    lua.register_function("check_self", check_self).unwrap();
+    let prelude = "local function message(f) local ok, e = pcall(f) assert(not ok) return e end";
+    lua.set_global("script", format!("{prelude} {script}"))
+        .unwrap();
+    lua.exec("assert(loadstring(script, '=chunk'))()").unwrap();
+}
+
+#[test]
+fn a_lua_caller_gives_its_position_and_its_name_for_the_function() {
+    run(r#"
+        local e = message(function() check() end)
+        assert(e == "chunk:1: bad argument #2 to 'check' (boom)", e)
+        local f = check
+        e = message(function() f() end)
+        assert(e == "chunk:1: bad argument #2 to 'f' (boom)", e)
+        e = message(function() return check() end)
+        assert(e == "chunk:1: bad argument #2 to 'check' (boom)", e)
+    "#);
+}
+
+#[test]
+fn a_method_call_counts_without_self() {
+    run(r#"
+        local object = { check = check, check_self = check_self }
+        local e = message(function() object:check() end)
+        assert(e == "chunk:1: bad argument #1 to 'check' (boom)", e)
+        e = message(function() object:check_self() end)
+        assert(e == "chunk:1: calling 'check_self' on bad self (boom)", e)
+    "#);
+}
+
+#[test]
+fn a_caller_that_is_not_lua_gives_no_position_and_no_name() {
+    run(r#"
+        local ok, e = pcall(check)
+        assert(not ok and e == "bad argument #2 to '?' (boom)", e)
+        e = message(function() table.foreach({1}, check) end)
+        assert(e == "bad argument #2 to '?' (boom)", e)
+    "#);
+}

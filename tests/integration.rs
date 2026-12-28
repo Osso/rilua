@@ -28,6 +28,9 @@ mod secret_access;
 #[path = "helpers/host_secret_transform.rs"]
 mod host_secret_transform;
 
+#[path = "helpers/argument_errors.rs"]
+mod argument_errors;
+
 #[path = "helpers/secret_string_formatting.rs"]
 mod secret_string_formatting;
 

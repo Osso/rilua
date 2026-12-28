@@ -949,6 +949,10 @@ pub fn lua_next(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_pairs` in `lbaselib.c`.
 pub fn lua_pairs(state: &mut LuaState) -> LuaResult<u32> {
+    // An argument error names the calling frame, which a leaf call does not have.
+    if state.in_leaf_call() && !matches!(arg(state, 0), Val::Table(_)) {
+        return Ok(crate::LEAF_FALLBACK_RESULT);
+    }
     check_args("pairs", state, 1)?;
     let table_val = arg(state, 0);
 
