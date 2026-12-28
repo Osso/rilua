@@ -19,8 +19,15 @@ fn an_error_outside_every_call_has_no_name() {
     assert_eq!(error.to_string(), "bad argument #2 (boom)");
 }
 
-/// Runs `script` as the chunk `chunk`; `message(f)` gives the error of `f()`.
+/// Runs `script` as the one line of the chunk `chunk`, so every position is
+/// `chunk:1:`; `message(f)` gives the error of `f()`.
 fn run(script: &str) {
+    let script: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("--"))
+        .collect();
+    let script = script.join(" ");
     let mut lua = Lua::new().unwrap();
     lua.register_function("check", check).unwrap();
     lua.register_function("check_self", check_self).unwrap();
