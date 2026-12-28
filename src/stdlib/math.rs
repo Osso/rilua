@@ -3,7 +3,7 @@
 //! Reference: `lmathlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::vm::execute::coerce_to_number;
 use crate::vm::state::LuaState;
 use crate::vm::value::Val;
@@ -42,9 +42,10 @@ fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
     let val = arg(state, n);
     match val {
         Val::Num(v) => Ok(v),
-        Val::Str(_) => coerce_to_number(val, &state.gc)
-            .ok_or_else(|| arg_error(state, n + 1, "number expected")),
-        _ => Err(arg_error(state, n + 1, "number expected")),
+        Val::Str(_) => {
+            coerce_to_number(val, &state.gc).ok_or_else(|| type_error(state, n, "number"))
+        }
+        _ => Err(type_error(state, n, "number")),
     }
 }
 
@@ -229,7 +230,7 @@ pub fn math_frexp(state: &mut LuaState) -> LuaResult<u32> {
 pub fn math_min(state: &mut LuaState) -> LuaResult<u32> {
     let n = nargs(state);
     if n == 0 {
-        return Err(arg_error(state, 1, "number expected"));
+        return Err(type_error(state, 0, "number"));
     }
     let mut dmin = check_number(state, 0)?;
     for i in 1..n {
@@ -245,7 +246,7 @@ pub fn math_min(state: &mut LuaState) -> LuaResult<u32> {
 pub fn math_max(state: &mut LuaState) -> LuaResult<u32> {
     let n = nargs(state);
     if n == 0 {
-        return Err(arg_error(state, 1, "number expected"));
+        return Err(type_error(state, 0, "number"));
     }
     let mut dmax = check_number(state, 0)?;
     for i in 1..n {

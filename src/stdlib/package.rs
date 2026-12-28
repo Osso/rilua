@@ -3,7 +3,7 @@
 //! Reference: `loadlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::type_error;
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness};
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
@@ -82,7 +82,7 @@ fn check_string(state: &LuaState, n: usize) -> LuaResult<String> {
             .get(r)
             .map(|s| String::from_utf8_lossy(s.data()).to_string())
             .unwrap_or_default()),
-        _ => Err(arg_error(state, n + 1, "string expected")),
+        _ => Err(type_error(state, n, "string")),
     }
 }
 
@@ -687,7 +687,7 @@ pub fn ll_require(state: &mut LuaState) -> LuaResult<u32> {
 /// Reference: `ll_module` in `loadlib.c`.
 pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(arg_error(state, 1, "string expected"));
+        return Err(type_error(state, 0, "string"));
     }
     let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
@@ -795,11 +795,11 @@ pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
 /// Reference: `ll_seeall` in `loadlib.c`.
 pub fn ll_seeall(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     }
     let table_val = arg(state, 0);
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
 
     // Get or create metatable for the module table.

@@ -5,7 +5,7 @@
 use std::io::Write;
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::table_security::{BOOLEAN_TEST, checked_secret_equality, checked_truthiness};
 use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::execute;
@@ -231,7 +231,7 @@ pub fn lua_tonumber(state: &mut LuaState) -> LuaResult<u32> {
         Val::Nil => 10,
         Val::Num(n) => n as i64,
         _ => {
-            return Err(arg_error(state, 2, "number expected, got non-number"));
+            return Err(type_error(state, 1, "number"));
         }
     };
 
@@ -248,7 +248,7 @@ pub fn lua_tonumber(state: &mut LuaState) -> LuaResult<u32> {
             return Err(arg_error(state, 2, "base out of range"));
         }
         let Val::Str(r) = val else {
-            return Err(arg_error(state, 1, "string expected"));
+            return Err(type_error(state, 0, "string"));
         };
         let s = state
             .gc
@@ -561,7 +561,7 @@ pub fn lua_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
     let mt_val = arg(state, 1);
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
 
     crate::table_security::check_table_access(
@@ -673,7 +673,7 @@ pub fn lua_rawget(state: &mut LuaState) -> LuaResult<u32> {
     let key = arg(state, 1);
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -716,7 +716,7 @@ pub(crate) fn rawset_for_caller(
     value: Val,
 ) -> LuaResult<()> {
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -792,7 +792,7 @@ pub fn lua_select(state: &mut LuaState) -> LuaResult<u32> {
     // Matches PUC-Rio's luaB_select: uses gettop (n) for clamping,
     // not n-1, so select(1) with 0 extra args returns 0 results.
     let Val::Num(idx_f) = idx_val else {
-        return Err(arg_error(state, 1, "number or string expected"));
+        return Err(type_error(state, 0, "number"));
     };
     #[allow(clippy::cast_possible_truncation)]
     let mut idx = idx_f as i64;
@@ -831,7 +831,7 @@ pub fn lua_unpack(state: &mut LuaState) -> LuaResult<u32> {
     let j_val = arg(state, 2);
 
     let Val::Table(table_ref) = list_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -845,7 +845,7 @@ pub fn lua_unpack(state: &mut LuaState) -> LuaResult<u32> {
         Val::Num(n) => n as i64,
         Val::Nil => 1,
         _ => {
-            return Err(arg_error(state, 2, "number expected"));
+            return Err(type_error(state, 1, "number"));
         }
     };
 
@@ -862,7 +862,7 @@ pub fn lua_unpack(state: &mut LuaState) -> LuaResult<u32> {
         }
         Val::Num(n) => n as i64,
         _ => {
-            return Err(arg_error(state, 3, "number expected"));
+            return Err(type_error(state, 2, "number"));
         }
     };
 
@@ -905,7 +905,7 @@ pub fn lua_next(state: &mut LuaState) -> LuaResult<u32> {
     let key = arg(state, 1); // defaults to nil if omitted
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -946,7 +946,7 @@ pub fn lua_pairs(state: &mut LuaState) -> LuaResult<u32> {
     let table_val = arg(state, 0);
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -984,11 +984,11 @@ fn ipairs_aux(state: &mut LuaState) -> LuaResult<u32> {
     let idx_val = arg(state, 1);
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
 
     let Val::Num(idx_f) = idx_val else {
-        return Err(arg_error(state, 2, "number expected"));
+        return Err(type_error(state, 1, "number"));
     };
 
     crate::table_security::check_table_access(
@@ -1027,7 +1027,7 @@ pub fn lua_ipairs(state: &mut LuaState) -> LuaResult<u32> {
     let table_val = arg(state, 0);
 
     let Val::Table(table_ref) = table_val else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
@@ -1064,7 +1064,7 @@ pub fn lua_loadstring(state: &mut LuaState) -> LuaResult<u32> {
     let name_val = arg(state, 1);
 
     let Val::Str(src_ref) = src_val else {
-        return Err(arg_error(state, 1, "string expected"));
+        return Err(type_error(state, 0, "string"));
     };
 
     let compile_result = {
@@ -1109,7 +1109,7 @@ pub fn lua_loadfile(state: &mut LuaState) -> LuaResult<u32> {
         (buf, "=stdin".to_string())
     } else {
         let Val::Str(r) = filename_val else {
-            return Err(arg_error(state, 1, "string expected"));
+            return Err(type_error(state, 0, "string"));
         };
         let filename = state
             .gc
@@ -1152,7 +1152,7 @@ pub fn lua_dofile(state: &mut LuaState) -> LuaResult<u32> {
         (buf, "=stdin".to_string())
     } else {
         let Val::Str(r) = filename_val else {
-            return Err(arg_error(state, 1, "string expected"));
+            return Err(type_error(state, 0, "string"));
         };
         let filename = state
             .gc
@@ -1247,7 +1247,7 @@ pub fn lua_load(state: &mut LuaState) -> LuaResult<u32> {
     let name_val = arg(state, 1);
 
     if !matches!(func_val, Val::Function(_)) {
-        return Err(arg_error(state, 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     }
 
     let chunk_name = if let Val::Str(r) = name_val {
@@ -1493,7 +1493,7 @@ pub fn lua_collectgarbage(state: &mut LuaState) -> LuaResult<u32> {
         // Match against known options.
         return collectgarbage_dispatch(state, &s);
     } else {
-        return Err(arg_error(state, 1, "string expected"));
+        return Err(type_error(state, 0, "string"));
     };
 
     collectgarbage_dispatch(state, opt)
@@ -1631,7 +1631,7 @@ pub fn lua_getfenv(state: &mut LuaState) -> LuaResult<u32> {
         }
         Val::Function(_) => val,
         _ => {
-            return Err(arg_error(state, 1, "number or function expected"));
+            return Err(type_error(state, 0, "number"));
         }
     };
 
@@ -1697,7 +1697,7 @@ pub fn lua_setfenv(state: &mut LuaState) -> LuaResult<u32> {
     let table_val = arg(state, 1);
 
     let Val::Table(new_env) = table_val else {
-        return Err(arg_error(state, 2, "table expected"));
+        return Err(type_error(state, 1, "table"));
     };
 
     match f_val {
@@ -1722,7 +1722,7 @@ pub fn lua_setfenv(state: &mut LuaState) -> LuaResult<u32> {
             state.push(f_val);
             Ok(1)
         }
-        _ => Err(arg_error(state, 1, "number or function expected")),
+        _ => Err(type_error(state, 0, "number")),
     }
 }
 

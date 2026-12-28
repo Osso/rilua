@@ -3,7 +3,7 @@
 //! Reference: `lstrlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
@@ -46,12 +46,12 @@ fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
             .string_arena
             .get(r)
             .map(|s| s.data().to_vec())
-            .ok_or_else(|| arg_error(state, n + 1, "string expected")),
+            .ok_or_else(|| type_error(state, n, "string")),
         Val::Num(_) => {
             // Lua coerces numbers to strings for string functions.
             Ok(format!("{val}").into_bytes())
         }
-        _ => Err(arg_error(state, n + 1, "string expected")),
+        _ => Err(type_error(state, n, "string")),
     }
 }
 
@@ -62,17 +62,14 @@ fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
     match val {
         Val::Num(v) => Ok(v),
         Val::Str(r) => {
-            let data = state
+            let number = state
                 .gc
                 .string_arena
                 .get(r)
-                .map(|s| s.data().to_vec())
-                .unwrap_or_default();
-            let text = String::from_utf8_lossy(&data);
-            crate::vm::execute::str_to_number(&data)
-                .ok_or_else(|| arg_error(state, n + 1, &format!("number expected, got '{text}'")))
+                .and_then(|s| crate::vm::execute::str_to_number(s.data()));
+            number.ok_or_else(|| type_error(state, n, "number"))
         }
-        _ => Err(arg_error(state, n + 1, "number expected")),
+        _ => Err(type_error(state, n, "number")),
     }
 }
 
@@ -482,7 +479,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let Val::Str(r) = val else {
-                    return Err(arg_error(state, arg_idx, "string expected"));
+                    return Err(type_error(state, arg_idx - 1, "string"));
                 };
                 let s = state
                     .gc
@@ -573,9 +570,9 @@ fn coerce_to_number_err(state: &LuaState, val: Val, arg_n: usize) -> LuaResult<f
                 .unwrap_or_default();
             s.trim()
                 .parse::<f64>()
-                .map_err(|_| arg_error(state, arg_n, "number expected"))
+                .map_err(|_| type_error(state, arg_n - 1, "number"))
         }
-        _ => Err(arg_error(state, arg_n, "number expected")),
+        _ => Err(type_error(state, arg_n - 1, "number")),
     }
 }
 
@@ -2058,7 +2055,7 @@ pub fn str_dump(state: &mut LuaState) -> LuaResult<u32> {
 
     let func_val = arg(state, 0);
     let Val::Function(closure_ref) = func_val else {
-        return Err(arg_error(state, 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     };
 
     // Get the Proto from the closure (must be a Lua closure).

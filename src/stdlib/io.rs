@@ -3,7 +3,7 @@
 //! Reference: `liolib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
@@ -98,9 +98,9 @@ fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
             .string_arena
             .get(r)
             .map(|s| s.data().to_vec())
-            .ok_or_else(|| arg_error(state, n + 1, "string expected")),
+            .ok_or_else(|| type_error(state, n, "string")),
         Val::Num(_) => Ok(format!("{val}").into_bytes()),
-        _ => Err(arg_error(state, n + 1, "string expected")),
+        _ => Err(type_error(state, n, "string")),
     }
 }
 
@@ -473,11 +473,7 @@ fn g_write(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResu
                 status = status && (written == len);
             }
             _ => {
-                return Err(arg_error(
-                    state,
-                    i - first_arg + 1,
-                    "string or number expected",
-                ));
+                return Err(type_error(state, i, "string"));
             }
         }
     }
@@ -663,7 +659,7 @@ fn g_read(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResul
                     .unwrap_or_default();
                 // Must start with '*'.
                 if data.first() != Some(&b'*') {
-                    return Err(arg_error(state, i - first_arg + 1, "invalid option"));
+                    return Err(arg_error(state, i + 1, "invalid option"));
                 }
                 match data.get(1) {
                     Some(b'n') => {
@@ -681,12 +677,12 @@ fn g_read(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResul
                         count += 1;
                     }
                     _ => {
-                        return Err(arg_error(state, i - first_arg + 1, "invalid format"));
+                        return Err(arg_error(state, i + 1, "invalid format"));
                     }
                 }
             }
             _ => {
-                return Err(arg_error(state, i - first_arg + 1, "invalid option"));
+                return Err(arg_error(state, i + 1, "invalid option"));
             }
         }
     }
@@ -813,7 +809,7 @@ pub fn f_seek(state: &mut LuaState) -> LuaResult<u32> {
                     d as i64
                 }
             }
-            _ => return Err(arg_error(state, 3, "number expected")),
+            _ => return Err(type_error(state, 2, "number")),
         }
     } else {
         0
@@ -847,7 +843,7 @@ pub fn f_setvbuf(state: &mut LuaState) -> LuaResult<u32> {
         b"no" => IONBF,
         b"full" => IOFBF,
         b"line" => IOLBF,
-        _ => return Err(arg_error(state, 1, "invalid option")),
+        _ => return Err(arg_error(state, 2, "invalid option")),
     };
 
     let size = if nargs(state) > 2 && !matches!(arg(state, 2), Val::Nil) {

@@ -81,14 +81,14 @@ fn library_functions_report_the_call_that_failed() {
         local e = message(function() local f = string.rep f() end)
         assert(e == "chunk:1: bad argument #2 to 'f' (value expected)", e)
         e = message(function() ("x"):rep("y") end)
-        assert(e:find("^chunk:1: bad argument #1 to 'rep' %(number expected"), e)
+        assert(e:find("^chunk:1: bad argument #1 to 'rep' %(number expected, got string"), e)
         e = message(function() local t = { rep = string.rep } t:rep(1) end)
-        assert(e == "chunk:1: calling 'rep' on bad self (string expected)", e)
+        assert(e == "chunk:1: calling 'rep' on bad self (string expected, got table)", e)
         local ok
         ok, e = pcall(string.rep)
         assert(not ok and e == "bad argument #2 to '?' (value expected)", e)
         e = message(function() return math.floor("x") end)
-        assert(e == "chunk:1: bad argument #1 to 'floor' (number expected)", e)
+        assert(e == "chunk:1: bad argument #1 to 'floor' (number expected, got string)", e)
     "#);
 }
 
@@ -96,7 +96,7 @@ fn library_functions_report_the_call_that_failed() {
 fn a_failed_pairs_call_names_pairs_and_its_caller() {
     run(r#"
         local e = message(function() pairs(1) end)
-        assert(e == "chunk:1: bad argument #1 to 'pairs' (table expected)", e)
+        assert(e == "chunk:1: bad argument #1 to 'pairs' (table expected, got number)", e)
         e = message(function() for k in pairs, 1 do end end)
         assert(e:find("^chunk:1: bad argument #1 to "), e)
     "#);
@@ -134,11 +134,43 @@ fn setfenv_rejects_a_function_whose_old_environment_is_protected() {
             assert(e == expected, e)
             -- Argument 2 is checked first.
             e = message(function() setfenv(f, 1) end)
-            assert(e == "chunk:1: bad argument #2 to 'setfenv' (table expected)", e)
+            assert(e == "chunk:1: bad argument #2 to 'setfenv' (table expected, got number)", e)
         end
         local e = message(function() setfenv(print, {}) end)
         assert(e == "chunk:1: 'setfenv' cannot change environment of given object", e)
     "#);
+}
+
+#[test]
+fn a_type_error_names_the_expected_and_the_given_type() {
+    run(r##"
+        local cases = {
+            { function() table.concat(1) end, "#1 to 'concat' (table expected, got number)" },
+            { function() next(nil) end, "#1 to 'next' (table expected, got nil)" },
+            { function() next() end, "#1 to 'next' (value expected)" },
+            { function() table.insert(1, 2) end, "#1 to 'insert' (table expected, got number)" },
+            { function() table.foreach({}, 1) end, "#2 to 'foreach' (function expected, got number)" },
+            { function() string.len({}) end, "#1 to 'len' (string expected, got table)" },
+            { function() string.char("abc") end, "#1 to 'char' (number expected, got string)" },
+            { function() string.format("%d", "abc") end, "#2 to 'format' (number expected, got string)" },
+            { function() string.format("%d") end, "#2 to 'format' (number expected, got no value)" },
+            { function() math.abs() end, "#1 to 'abs' (number expected, got no value)" },
+            { function() math.max() end, "#1 to 'max' (number expected, got no value)" },
+            { function() select({}) end, "#1 to 'select' (number expected, got table)" },
+            { function() tonumber("1", {}) end, "#2 to 'tonumber' (number expected, got table)" },
+            { function() unpack(true) end, "#1 to 'unpack' (table expected, got boolean)" },
+            { function() io.write({}) end, "#1 to 'write' (string expected, got table)" },
+            { function() io.stdout:write(1, {}) end, "#2 to 'write' (string expected, got table)" },
+            { function() io.read(true) end, "#1 to 'read' (invalid option)" },
+            { function() io.stdout:setvbuf("x") end, "#1 to 'setvbuf' (invalid option)" },
+            { function() os.time(1) end, "#1 to 'time' (table expected, got number)" },
+            { function() debug.setfenv({}) end, "#2 to 'setfenv' (table expected, got no value)" },
+        }
+        for _, case in ipairs(cases) do
+            local e = message(case[1])
+            assert(e == "chunk:1: bad argument " .. case[2], e)
+        end
+    "##);
 }
 
 fn freeze(state: &mut LuaState) -> LuaResult<u32> {

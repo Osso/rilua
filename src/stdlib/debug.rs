@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::vm::callinfo::CallInfo;
 use crate::vm::closure::Closure;
 use crate::vm::debug_info;
@@ -56,13 +56,13 @@ fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
                 .string_arena
                 .get(r)
                 .map(|s| s.data().to_vec())
-                .ok_or_else(|| arg_error(state, n + 1, "number expected"))?;
+                .ok_or_else(|| type_error(state, n, "number"))?;
             let text = String::from_utf8_lossy(&s);
             text.trim()
                 .parse::<f64>()
-                .map_err(|_| arg_error(state, n + 1, "number expected"))
+                .map_err(|_| type_error(state, n, "number"))
         }
-        _ => Err(arg_error(state, n + 1, "number expected")),
+        _ => Err(type_error(state, n, "number")),
     }
 }
 
@@ -687,11 +687,11 @@ pub fn db_getfenv(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_setfenv(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 2 {
-        return Err(arg_error(state, 2, "table expected"));
+        return Err(type_error(state, 1, "table"));
     }
     let obj = arg(state, 0);
     let Val::Table(new_env) = arg(state, 1) else {
-        return Err(arg_error(state, 2, "table expected"));
+        return Err(type_error(state, 1, "table"));
     };
 
     match obj {
@@ -1401,7 +1401,7 @@ pub fn db_setlocal(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
     let Val::Function(cl_ref) = arg(state, 0) else {
-        return Err(arg_error(state, 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     };
     let n = check_number(state, 1)? as usize;
 
@@ -1444,7 +1444,7 @@ pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_setupvalue(state: &mut LuaState) -> LuaResult<u32> {
     let Val::Function(cl_ref) = arg(state, 0) else {
-        return Err(arg_error(state, 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     };
     let n = check_number(state, 1)? as usize;
     let new_val = arg(state, 2);
@@ -1572,7 +1572,7 @@ pub fn db_sethook(state: &mut LuaState) -> LuaResult<u32> {
             .string_arena
             .get(r)
             .map_or_else(<&[u8]>::default, crate::vm::string::LuaString::data),
-        _ => return Err(arg_error(state, arg_offset + 2, "string expected")),
+        _ => return Err(type_error(state, arg_offset + 1, "string")),
     };
 
     // Parse optional count.
@@ -1588,7 +1588,7 @@ pub fn db_sethook(state: &mut LuaState) -> LuaResult<u32> {
 
     // Validate that hook is a function.
     if !matches!(hook_arg, Val::Function(_)) {
-        return Err(arg_error(state, arg_offset + 1, "function expected"));
+        return Err(type_error(state, arg_offset, "function"));
     }
 
     let mask = parse_hook_mask(mask_bytes, count);

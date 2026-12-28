@@ -3,7 +3,7 @@
 //! Reference: `ltablib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::metatable::{TMS, gettmbyobj, val_raw_equal};
@@ -50,7 +50,7 @@ fn check_table(state: &LuaState, n: usize) -> LuaResult<GcRef<Table>> {
             )?;
             Ok(r)
         }
-        _ => Err(arg_error(state, n + 1, "table expected")),
+        _ => Err(type_error(state, n, "table")),
     }
 }
 
@@ -227,14 +227,14 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
             .get(r)
             .map_or_else(Vec::new, |s| s.data().to_vec()),
         Val::Num(n) => format!("{}", Val::Num(n)).into_bytes(),
-        _ => return Err(arg_error(state, 2, "string expected")),
+        _ => return Err(type_error(state, 1, "string")),
     };
 
     // i (default 1)
     let i = match arg(state, 2) {
         Val::Nil => 1_i64,
         Val::Num(n) => n as i64,
-        _ => return Err(arg_error(state, 3, "number expected")),
+        _ => return Err(type_error(state, 2, "number")),
     };
 
     // j (default #table)
@@ -245,7 +245,7 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
             len
         }
         Val::Num(n) => n as i64,
-        _ => return Err(arg_error(state, 4, "number expected")),
+        _ => return Err(type_error(state, 3, "number")),
     };
 
     let mut result: Vec<u8> = Vec::new();
@@ -301,7 +301,7 @@ pub fn tab_insert(state: &mut LuaState) -> LuaResult<u32> {
             // table.insert(t, pos, value)
             let pos = match arg(state, 1) {
                 Val::Num(n) => n as i64,
-                _ => return Err(arg_error(state, 2, "number expected")),
+                _ => return Err(type_error(state, 1, "number")),
             };
             let value = arg(state, 2);
             let end = if pos > e { pos } else { e };
@@ -342,7 +342,7 @@ pub fn tab_remove(state: &mut LuaState) -> LuaResult<u32> {
     let pos = match arg(state, 1) {
         Val::Nil => e,
         Val::Num(n) => n as i64,
-        _ => return Err(arg_error(state, 2, "number expected")),
+        _ => return Err(type_error(state, 1, "number")),
     };
 
     // Save the removed value.
@@ -372,7 +372,7 @@ pub fn tab_remove(state: &mut LuaState) -> LuaResult<u32> {
 pub fn tab_foreach(state: &mut LuaState) -> LuaResult<u32> {
     let tref = check_table(state, 0)?;
     let func_val @ Val::Function(_) = arg(state, 1) else {
-        return Err(arg_error(state, 2, "function expected"));
+        return Err(type_error(state, 1, "function"));
     };
 
     // Iterate all keys via raw next, rechecking after each user callback.
@@ -428,7 +428,7 @@ pub fn tab_foreach(state: &mut LuaState) -> LuaResult<u32> {
 pub fn tab_foreachi(state: &mut LuaState) -> LuaResult<u32> {
     let tref = check_table(state, 0)?;
     let func_val @ Val::Function(_) = arg(state, 1) else {
-        return Err(arg_error(state, 2, "function expected"));
+        return Err(type_error(state, 1, "function"));
     };
 
     #[allow(clippy::cast_possible_wrap)]
@@ -483,7 +483,7 @@ pub fn tab_sort(state: &mut LuaState) -> LuaResult<u32> {
             state.ensure_stack(4);
             SortComparator::Lua { func: v, call_base }
         }
-        _ => return Err(arg_error(state, 2, "function expected")),
+        _ => return Err(type_error(state, 1, "function")),
     };
 
     if n > 1 {

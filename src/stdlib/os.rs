@@ -3,7 +3,7 @@
 //! Reference: `loslib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::arg_error;
+use crate::stdlib::{arg_error, type_error};
 use crate::vm::execute::coerce_to_number;
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
@@ -47,9 +47,10 @@ fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
     let val = arg(state, n);
     match val {
         Val::Num(v) => Ok(v),
-        Val::Str(_) => coerce_to_number(val, &state.gc)
-            .ok_or_else(|| arg_error(state, n + 1, "number expected")),
-        _ => Err(arg_error(state, n + 1, "number expected")),
+        Val::Str(_) => {
+            coerce_to_number(val, &state.gc).ok_or_else(|| type_error(state, n, "number"))
+        }
+        _ => Err(type_error(state, n, "number")),
     }
 }
 
@@ -62,9 +63,9 @@ fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
             .string_arena
             .get(r)
             .map(|s| s.data().to_vec())
-            .ok_or_else(|| arg_error(state, n + 1, "string expected")),
+            .ok_or_else(|| type_error(state, n, "string")),
         Val::Num(_) => Ok(format!("{val}").into_bytes()),
-        _ => Err(arg_error(state, n + 1, "string expected")),
+        _ => Err(type_error(state, n, "string")),
     }
 }
 
@@ -194,7 +195,7 @@ pub fn os_time(state: &mut LuaState) -> LuaResult<u32> {
 
     // Table argument: extract fields.
     let Val::Table(table_ref) = arg(state, 0) else {
-        return Err(arg_error(state, 1, "table expected"));
+        return Err(type_error(state, 0, "table"));
     };
     crate::table_security::check_table_access(
         state,
