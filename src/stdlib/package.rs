@@ -3,6 +3,7 @@
 //! Reference: `loadlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::stdlib::arg_error;
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness};
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
@@ -63,14 +64,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn bad_argument(name: &str, n: usize, msg: &str) -> LuaError {
-    LuaError::Runtime(RuntimeError {
-        message: format!("bad argument #{n} to '{name}' ({msg})"),
-        level: 0,
-        traceback: vec![],
-    })
-}
-
 fn simple_error(msg: String) -> LuaError {
     LuaError::Runtime(RuntimeError {
         message: msg,
@@ -80,7 +73,7 @@ fn simple_error(msg: String) -> LuaError {
 }
 
 /// Extract a Lua string argument, returning its bytes as a `String`.
-fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<String> {
+fn check_string(state: &LuaState, n: usize) -> LuaResult<String> {
     let val = arg(state, n);
     match val {
         Val::Str(r) => Ok(state
@@ -89,7 +82,7 @@ fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<String> {
             .get(r)
             .map(|s| String::from_utf8_lossy(s.data()).to_string())
             .unwrap_or_default()),
-        _ => Err(bad_argument(name, n + 1, "string expected")),
+        _ => Err(arg_error(state, n + 1, "string expected")),
     }
 }
 
@@ -291,7 +284,7 @@ fn search_path(path: &str, name: &str) -> (Option<String>, String) {
 ///
 /// Matches PUC-Rio's `loader_preload` from `loadlib.c`.
 fn loader_preload(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_preload", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     // Get package.preload table.
@@ -330,7 +323,7 @@ fn loader_preload(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Matches PUC-Rio's `loader_Lua` from `loadlib.c`.
 fn loader_lua(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_lua", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     // Get package.path.
@@ -395,7 +388,7 @@ fn loader_lua(state: &mut LuaState) -> LuaResult<u32> {
 /// Reference: `loader_C` in `loadlib.c`.
 #[cfg(not(feature = "dynmod"))]
 fn loader_c(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_c", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     let cpath_val = get_field(state, pkg, "cpath");
@@ -425,7 +418,7 @@ fn loader_c(state: &mut LuaState) -> LuaResult<u32> {
 
 #[cfg(feature = "dynmod")]
 fn loader_c(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_c", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     let cpath_val = get_field(state, pkg, "cpath");
@@ -459,7 +452,7 @@ fn loader_c(state: &mut LuaState) -> LuaResult<u32> {
 /// `package.cpath`. Matches PUC-Rio's `loader_Croot` in `loadlib.c`.
 #[cfg(not(feature = "dynmod"))]
 fn loader_croot(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_croot", 0)?;
+    let name = check_string(state, 0)?;
 
     let Some(dot_pos) = name.find('.') else {
         return Ok(0);
@@ -494,7 +487,7 @@ fn loader_croot(state: &mut LuaState) -> LuaResult<u32> {
 
 #[cfg(feature = "dynmod")]
 fn loader_croot(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "loader_croot", 0)?;
+    let name = check_string(state, 0)?;
 
     let Some(dot_pos) = name.find('.') else {
         return Ok(0);
@@ -537,7 +530,7 @@ fn loader_croot(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `ll_require` in `loadlib.c`.
 pub fn ll_require(state: &mut LuaState) -> LuaResult<u32> {
-    let name = check_string(state, "require", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     // 1. Get package.loaded table.
@@ -694,9 +687,9 @@ pub fn ll_require(state: &mut LuaState) -> LuaResult<u32> {
 /// Reference: `ll_module` in `loadlib.c`.
 pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(bad_argument("module", 1, "string expected"));
+        return Err(arg_error(state, 1, "string expected"));
     }
-    let name = check_string(state, "module", 0)?;
+    let name = check_string(state, 0)?;
     let pkg = get_package_table(state)?;
 
     // Get package.loaded table.
@@ -802,11 +795,11 @@ pub fn ll_module(state: &mut LuaState) -> LuaResult<u32> {
 /// Reference: `ll_seeall` in `loadlib.c`.
 pub fn ll_seeall(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(bad_argument("package.seeall", 1, "table expected"));
+        return Err(arg_error(state, 1, "table expected"));
     }
     let table_val = arg(state, 0);
     let Val::Table(table_ref) = table_val else {
-        return Err(bad_argument("package.seeall", 1, "table expected"));
+        return Err(arg_error(state, 1, "table expected"));
     };
 
     // Get or create metatable for the module table.
@@ -864,8 +857,8 @@ pub fn ll_loadlib(state: &mut LuaState) -> LuaResult<u32> {
 
 #[cfg(feature = "dynmod")]
 pub fn ll_loadlib(state: &mut LuaState) -> LuaResult<u32> {
-    let path = check_string(state, "loadlib", 0)?;
-    let funcname = check_string(state, "loadlib", 1)?;
+    let path = check_string(state, 0)?;
+    let funcname = check_string(state, 1)?;
 
     // Special case: if funcname is "*", just check if library can be loaded.
     if funcname == "*" {
