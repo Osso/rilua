@@ -738,11 +738,9 @@ pub(crate) fn rawset_for_caller(
 
     // Need to split the borrow: get table mutably, string_arena immutably.
     // Since these are different arenas in gc, we access them via the public fields.
-    let table = state
-        .gc
-        .tables
-        .get_mut(table_ref)
-        .ok_or_else(|| arg_error(state, 1, "invalid table"))?;
+    let Some(table) = state.gc.tables.get_mut(table_ref) else {
+        return Err(arg_error(state, 1, "invalid table"));
+    };
     table.raw_set(key, value, &state.gc.string_arena)?;
     // Write barrier: table was mutated.
     state.gc.barrier_back(table_ref);
