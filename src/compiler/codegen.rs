@@ -17,9 +17,7 @@ use crate::vm::instructions::{
     BITRK, Instruction, LFIELDS_PER_FLUSH, LUAI_MAXACTIVEVARS, LUAI_MAXUPVALUES, MAXARG_BX,
     MAXARG_C, MAXINDEXRK, MAXSTACK, NO_JUMP, NO_REG, OpCode, is_k,
 };
-use crate::vm::proto::{
-    LocalVar, Proto, ProtoRef, StringPoolEntry, VARARG_HASARG, VARARG_ISVARARG, VARARG_NEEDSARG,
-};
+use crate::vm::proto::{LocalVar, Proto, ProtoRef, StringPoolEntry, VARARG_ISVARARG};
 use crate::vm::string::lua_hash;
 use crate::vm::value::Val;
 
@@ -2553,18 +2551,13 @@ fn compile_funcbody(
         let num_params = body.params.len() as u8 + u8::from(need_self);
         compiler.fs_mut().proto.num_params = num_params;
     }
-    if body.has_varargs && body.params.iter().any(|param| param == "arg") {
+    // As in WoW, which builds Lua without LUA_COMPAT_VARARG: `...` declares no
+    // `arg` local.
+    if body.has_varargs {
         compiler.fs_mut().proto.is_vararg = VARARG_ISVARARG;
-    } else if body.has_varargs {
-        // LUA_COMPAT_VARARG: add implicit 'arg' local and set all flags.
-        // NEEDSARG is cleared later if the body actually uses '...'.
-        compiler.fs_mut().proto.is_vararg = VARARG_HASARG | VARARG_ISVARARG | VARARG_NEEDSARG;
-        compiler.new_local("arg")?;
-        compiler.activate_locals(1);
     }
 
-    // Reserve registers for parameters (+ 'arg' if vararg).
-    // PUC-Rio: numparams excludes the 'arg' parameter.
+    // Reserve registers for parameters.
     let nactvar = u32::from(compiler.fs().num_active_vars);
     compiler.reserve_regs(nactvar)?;
 
@@ -2630,8 +2623,6 @@ fn compile_expr(compiler: &mut Compiler, expr: &super::ast::Expr) -> LuaResult<E
         }
 
         Expr::VarArg(_) => {
-            // LUA_COMPAT_VARARG: using '...' means 'arg' table is not needed.
-            compiler.fs_mut().proto.is_vararg &= !VARARG_NEEDSARG;
             let pc = compiler.emit_abc(OpCode::VarArg, 0, 1, 0, line);
             Ok(ExprContext::new(ExprKind::VarArg, pc as i32))
         }

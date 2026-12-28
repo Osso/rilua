@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- A vararg function has no implicit `arg` local or table any more, as in WoW, which builds Lua without `LUA_COMPAT_VARARG`. `arg` is an ordinary name there. The `vararg.lua` file of the PUC-Rio suite expects the option.
+
 ### Added
 
 - Expose `stdlib::taint::{set_closure_taint, get_closure_taint}` for Rust hosts with direct `LuaState` access.

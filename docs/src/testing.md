@@ -366,10 +366,11 @@ The `all.lua` runner also passes (see
 requirements beyond individual file execution).
 
 **Compatibility flags**: The PUC-Rio test suite was written with
-default compat options enabled (e.g., `LUA_COMPAT_VARARG` enables
-the `arg` table in vararg functions). WoW's Lua disables some of
-these. Tests that depend on compat options may need conditional
-handling.
+default compat options enabled. WoW's Lua disables some of these, and
+rilua follows WoW for `LUA_COMPAT_VARARG`: a vararg function has no
+`arg` table. The parts of the suite that read this table, mainly in
+`vararg.lua`, fail by design. The status above is from before that
+change.
 
 ### Layer 5: Behavioral Equivalence Tests
 

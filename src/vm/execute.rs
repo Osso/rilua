@@ -28,7 +28,7 @@ use super::gc::arena::GcRef;
 use super::instructions::{Instruction, LFIELDS_PER_FLUSH, OpCode, index_k, is_k};
 use super::metatable::{MAXTAGLOOP, TMS, get_comp_tm, gettmbyobj, val_raw_equal};
 use super::proto::ProtoRef;
-use super::proto::{Proto, VARARG_ISVARARG, VARARG_NEEDSARG};
+use super::proto::{Proto, VARARG_ISVARARG};
 use super::state::{
     Gc, GettableOrigin, HookEvent, LUA_MINSTACK, LuaState, MASK_CALL, MASK_COUNT, MASK_LINE,
     MASK_RET, MAXCALLS, MAXCCALLS, StringMethodCacheEntry,
@@ -1233,35 +1233,12 @@ impl LuaState {
             actual += 1;
         }
 
-        // LUA_COMPAT_VARARG: create 'arg' table if NEEDSARG is set.
-        // The table contains the extra (vararg) arguments with an 'n' field.
-        let arg_table = if proto.is_vararg & VARARG_NEEDSARG != 0 {
-            let nvar = actual - num_params; // Number of extra arguments.
-            let fixed = self.top - actual;
-            let mut tbl = Table::new();
-            for i in 0..nvar {
-                let val = self.stack_get(fixed + num_params + i);
-                #[allow(clippy::cast_precision_loss)]
-                let _ = tbl.raw_set(Val::Num((i + 1) as f64), val, &self.gc.string_arena);
-            }
-            let n_key = self.gc.intern_string(b"n");
-            #[allow(clippy::cast_precision_loss)]
-            let _ = tbl.raw_set(
-                Val::Str(n_key),
-                Val::Num(nvar as f64),
-                &self.gc.string_arena,
-            );
-            Some(self.gc.alloc_table(tbl))
-        } else {
-            None
-        };
-
         // `fixed` = first original argument position.
         let fixed = self.top - actual;
         // `base` = where the fixed param copies will start (above all args).
         let new_base = self.top;
 
-        // Ensure enough stack space for the copies + optional 'arg' table.
+        // Ensure enough stack space for the copies.
         self.ensure_stack_len(new_base + num_params + 1);
 
         // Copy fixed params to above varargs, nil out originals.
@@ -1272,14 +1249,8 @@ impl LuaState {
             self.stack_set(fixed + i, Val::Nil);
         }
 
-        // Push 'arg' table as an extra parameter if needed.
-        if let Some(tbl_ref) = arg_table {
-            self.stack_set(self.top, Val::Table(tbl_ref));
-            self.top += 1;
-        }
-
         // Stack layout now:
-        // [func] [nil...] [vararg1] [vararg2] ... [param1] [param2] [arg?]
+        // [func] [nil...] [vararg1] [vararg2] ... [param1] [param2]
         //         ^ fixed positions nilled out       ^ base (new_base)
         let _ = func_idx; // func_idx not needed; `fixed` is derived from top
 

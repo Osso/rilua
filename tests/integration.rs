@@ -116,6 +116,29 @@ fn print_no_args() {
     assert_eq!(stdout, "\n");
 }
 
+/// WoW builds Lua without LUA_COMPAT_VARARG.
+#[test]
+fn vararg_function_has_no_hidden_arg_local() {
+    let (stdout, stderr, code) = run_rilua(
+        r##"
+        arg = "global"
+        local function unused(a, ...)
+            local b = 2
+            print(arg, debug.getlocal(1, 1))
+            print(debug.getlocal(1, 2))
+        end
+        unused(1, "x", "y")
+        local function used(...)
+            local first, second = ...
+            return arg, first, second, select("#", ...)
+        end
+        print(used("x", nil, nil))
+        "##,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "global\ta\t1\nb\t2\nglobal\tx\tnil\t3\n");
+}
+
 #[test]
 fn named_arg_parameter_in_vararg_function_keeps_parameter_binding() {
     let (stdout, _, code) = run_rilua(

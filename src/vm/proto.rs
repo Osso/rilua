@@ -29,14 +29,8 @@ pub type ProtoRef = std::rc::Rc<Proto>;
 #[cfg(feature = "send")]
 pub type ProtoRef = std::sync::Arc<Proto>;
 
-/// Vararg flag: function uses the implicit `arg` table (5.0 compat).
-pub const VARARG_HASARG: u8 = 1;
-
 /// Vararg flag: function is declared with `...`.
 pub const VARARG_ISVARARG: u8 = 2;
-
-/// Vararg flag: function needs the `arg` table.
-pub const VARARG_NEEDSARG: u8 = 4;
 
 /// A local variable's debug information.
 #[derive(Debug, Clone)]
@@ -90,7 +84,7 @@ pub struct Proto {
     pub num_upvalues: u8,
     /// Number of fixed parameters (not including varargs).
     pub num_params: u8,
-    /// Vararg flags (combination of `VARARG_*` constants).
+    /// Vararg flags (`VARARG_ISVARARG` or 0).
     pub is_vararg: u8,
     /// Maximum stack size needed by this function.
     pub max_stack_size: u8,
@@ -154,16 +148,6 @@ mod tests {
         assert_eq!(p.max_stack_size, 2);
         assert!(p.string_pool.is_empty());
         assert!(p.global_slot_names.is_empty());
-    }
-
-    #[test]
-    fn vararg_flags() {
-        assert_eq!(VARARG_HASARG, 1);
-        assert_eq!(VARARG_ISVARARG, 2);
-        assert_eq!(VARARG_NEEDSARG, 4);
-        // Combined flags
-        assert_eq!(VARARG_HASARG | VARARG_ISVARARG, 3);
-        assert_eq!(VARARG_ISVARARG | VARARG_NEEDSARG, 6);
     }
 
     #[test]
