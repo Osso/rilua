@@ -29,14 +29,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn bad_argument(name: &str, n: usize, msg: &str) -> LuaError {
-    LuaError::Runtime(RuntimeError {
-        message: format!("bad argument #{n} to '{name}' ({msg})"),
-        level: 0,
-        traceback: vec![],
-    })
-}
-
 fn check_args(state: &LuaState, min: usize) -> LuaResult<()> {
     if nargs(state) < min {
         Err(arg_error(state, min, "value expected"))
@@ -46,7 +38,7 @@ fn check_args(state: &LuaState, min: usize) -> LuaResult<()> {
 }
 
 /// Extracts a string argument as bytes. Returns the byte slice data as a Vec.
-fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Vec<u8>> {
+fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
     let val = arg(state, n);
     match val {
         Val::Str(r) => state
@@ -54,18 +46,18 @@ fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Vec<u8>> {
             .string_arena
             .get(r)
             .map(|s| s.data().to_vec())
-            .ok_or_else(|| bad_argument(name, n + 1, "string expected")),
+            .ok_or_else(|| arg_error(state, n + 1, "string expected")),
         Val::Num(_) => {
             // Lua coerces numbers to strings for string functions.
             Ok(format!("{val}").into_bytes())
         }
-        _ => Err(bad_argument(name, n + 1, "string expected")),
+        _ => Err(arg_error(state, n + 1, "string expected")),
     }
 }
 
 /// Extracts a numeric argument, coercing strings to numbers.
 /// Matches PUC-Rio's `luaL_checknumber` behavior.
-fn check_number(state: &LuaState, name: &str, n: usize) -> LuaResult<f64> {
+fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
     let val = arg(state, n);
     match val {
         Val::Num(v) => Ok(v),
@@ -78,26 +70,26 @@ fn check_number(state: &LuaState, name: &str, n: usize) -> LuaResult<f64> {
                 .unwrap_or_default();
             let text = String::from_utf8_lossy(&data);
             crate::vm::execute::str_to_number(&data)
-                .ok_or_else(|| bad_argument(name, n + 1, &format!("number expected, got '{text}'")))
+                .ok_or_else(|| arg_error(state, n + 1, &format!("number expected, got '{text}'")))
         }
-        _ => Err(bad_argument(name, n + 1, "number expected")),
+        _ => Err(arg_error(state, n + 1, "number expected")),
     }
 }
 
 /// Extracts an integer argument (truncates float), coercing strings.
 /// Matches PUC-Rio's `luaL_checkinteger`.
 #[allow(clippy::cast_possible_truncation)]
-fn check_int(state: &LuaState, name: &str, n: usize) -> LuaResult<i64> {
-    Ok(check_number(state, name, n)? as i64)
+fn check_int(state: &LuaState, n: usize) -> LuaResult<i64> {
+    Ok(check_number(state, n)? as i64)
 }
 
 /// Extracts an optional integer argument, defaulting to `default` if nil/absent.
 #[allow(clippy::cast_possible_truncation)]
-fn opt_int(state: &LuaState, name: &str, n: usize, default: i64) -> LuaResult<i64> {
+fn opt_int(state: &LuaState, n: usize, default: i64) -> LuaResult<i64> {
     if nargs(state) <= n || matches!(arg(state, n), Val::Nil) {
         return Ok(default);
     }
-    check_int(state, name, n)
+    check_int(state, n)
 }
 
 /// Relative string position: negative means back from end.
@@ -113,7 +105,7 @@ fn posrelat(pos: i64, len: usize) -> i64 {
 /// `string.len(s)` -- Returns the length of a string.
 pub fn str_len(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let s = check_string(state, "string.len", 0)?;
+    let s = check_string(state, 0)?;
     #[allow(clippy::cast_precision_loss)]
     let len = s.len() as f64;
     state.push(Val::Num(len));
@@ -127,11 +119,11 @@ pub fn str_len(state: &mut LuaState) -> LuaResult<u32> {
 /// `string.byte(s [, i [, j]])` -- Returns byte values of characters.
 pub fn str_byte(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let s = check_string(state, "string.byte", 0)?;
+    let s = check_string(state, 0)?;
     let len = s.len();
 
-    let posi = opt_int(state, "string.byte", 1, 1).map(|i| posrelat(i, len))?;
-    let pose = opt_int(state, "string.byte", 2, posi).map(|j| posrelat(j, len))?;
+    let posi = opt_int(state, 1, 1).map(|i| posrelat(i, len))?;
+    let pose = opt_int(state, 2, posi).map(|j| posrelat(j, len))?;
 
     let posi = posi.max(1) as usize;
     let pose = pose.min(len as i64).max(0) as usize;
@@ -160,11 +152,11 @@ pub fn str_char(state: &mut LuaState) -> LuaResult<u32> {
     let mut buf = Vec::with_capacity(n);
 
     for i in 0..n {
-        let c = check_number(state, "string.char", i)?;
+        let c = check_number(state, i)?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let byte = c as u32;
         if byte > 255 {
-            return Err(bad_argument("string.char", i + 1, "invalid value"));
+            return Err(arg_error(state, i + 1, "invalid value"));
         }
         #[allow(clippy::cast_possible_truncation)]
         buf.push(byte as u8);
@@ -182,12 +174,12 @@ pub fn str_char(state: &mut LuaState) -> LuaResult<u32> {
 /// `string.sub(s, i [, j])` -- Returns a substring.
 pub fn str_sub(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 2)?;
-    let s = check_string(state, "string.sub", 0)?;
+    let s = check_string(state, 0)?;
     let len = s.len();
 
-    let start = posrelat(check_int(state, "string.sub", 1)?, len);
+    let start = posrelat(check_int(state, 1)?, len);
     #[allow(clippy::cast_possible_truncation)]
-    let end = opt_int(state, "string.sub", 2, len as i64).map(|j| posrelat(j, len))?;
+    let end = opt_int(state, 2, len as i64).map(|j| posrelat(j, len))?;
 
     let start = start.max(1) as usize;
     let end = end.min(len as i64).max(0) as usize;
@@ -256,8 +248,8 @@ const MAX_STRING_SIZE: usize = (u32::MAX - 2) as usize;
 /// `string.rep(s, n)` -- Returns a string repeated n times.
 pub fn str_rep(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 2)?;
-    let s = check_string(state, "string.rep", 0)?;
-    let n = check_int(state, "string.rep", 1)?;
+    let s = check_string(state, 0)?;
+    let n = check_int(state, 1)?;
 
     if n <= 0 {
         let r = state.gc.intern_string_static(b"");
@@ -288,7 +280,7 @@ pub fn str_rep(state: &mut LuaState) -> LuaResult<u32> {
 /// `string.reverse(s)` -- Returns the string reversed.
 pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let s = check_string(state, "string.reverse", 0)?;
+    let s = check_string(state, 0)?;
     let mut reversed = s;
     reversed.reverse();
     let r = state.gc.intern_string(&reversed);
@@ -305,7 +297,7 @@ pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
 #[allow(unsafe_code)]
 pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let s = check_string(state, "string.lower", 0)?;
+    let s = check_string(state, 0)?;
     let lowered: Vec<u8> = s
         .iter()
         .map(|&c| unsafe { tolower(i32::from(c)) as u8 })
@@ -324,7 +316,7 @@ pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
 #[allow(unsafe_code)]
 pub fn str_upper(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let s = check_string(state, "string.upper", 0)?;
+    let s = check_string(state, 0)?;
     let uppered: Vec<u8> = s
         .iter()
         .map(|&c| unsafe { toupper(i32::from(c)) as u8 })
@@ -349,7 +341,7 @@ const LUA_MAXCAPTURES: usize = 32;
 /// Reference: `str_format` in `lstrlib.c`.
 pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 1)?;
-    let fmt = check_string(state, "string.format", 0)?;
+    let fmt = check_string(state, 0)?;
     let secret_result = (0..nargs(state)).any(|index| is_secret_value(state, arg(state, index)));
     let mut result = Vec::new();
     let mut arg_idx = 1usize; // Next argument index (0 = format string itself).
@@ -363,11 +355,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
         }
         i += 1; // Skip '%'.
         if i >= fmt.len() {
-            return Err(bad_argument(
-                "string.format",
-                1,
-                "invalid format string (ends with '%')",
-            ));
+            return Err(arg_error(state, 1, "invalid format string (ends with '%')"));
         }
 
         // %% escape.
@@ -397,7 +385,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
         }
 
         if i >= fmt.len() {
-            return Err(bad_argument("string.format", 1, "invalid format string"));
+            return Err(arg_error(state, 1, "invalid format string"));
         }
 
         let spec_char = fmt[i];
@@ -408,7 +396,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
             b'd' | b'i' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let int_val = n as i64;
                 let formatted = format_with_spec(spec, &FormatArg::Int(int_val));
@@ -417,7 +405,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
             b'u' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = format_with_spec(spec, &FormatArg::Uint(uint_val));
@@ -426,7 +414,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
             b'o' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = format_with_spec(spec, &FormatArg::Oct(uint_val));
@@ -435,7 +423,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
             b'x' | b'X' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = if spec_char == b'x' {
@@ -448,14 +436,14 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
             b'f' | b'e' | b'E' | b'g' | b'G' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 let formatted = format_with_spec(spec, &FormatArg::Float(n));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'c' => {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
+                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let ch = (n as u32 & 0xFF) as u8;
                 result.push(ch);
@@ -494,7 +482,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let Val::Str(r) = val else {
-                    return Err(bad_argument("string.format", arg_idx, "string expected"));
+                    return Err(arg_error(state, arg_idx, "string expected"));
                 };
                 let s = state
                     .gc
@@ -521,8 +509,8 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.push(b'"');
             }
             _ => {
-                return Err(bad_argument(
-                    "string.format",
+                return Err(arg_error(
+                    state,
                     1,
                     &format!("invalid option '%{}'", char::from(spec_char)),
                 ));
@@ -561,25 +549,19 @@ fn append_secret_format_string(
         return Ok(false);
     };
     let Val::Str(reference) = payload else {
-        return Err(bad_argument(
-            "string.format",
-            arg_index,
-            "secret string expected",
-        ));
+        return Err(arg_error(state, arg_index, "secret string expected"));
     };
-    let string = state.gc.string_arena.get(reference).ok_or_else(|| {
-        bad_argument(
-            "string.format",
-            arg_index,
-            "secret string has been collected",
-        )
-    })?;
+    let string = state
+        .gc
+        .string_arena
+        .get(reference)
+        .ok_or_else(|| arg_error(state, arg_index, "secret string has been collected"))?;
     output.extend_from_slice(string.data());
     Ok(true)
 }
 
 /// Coerce a value to f64 or return an error.
-fn coerce_to_number_err(state: &LuaState, val: Val, name: &str, arg_n: usize) -> LuaResult<f64> {
+fn coerce_to_number_err(state: &LuaState, val: Val, arg_n: usize) -> LuaResult<f64> {
     match val {
         Val::Num(n) => Ok(n),
         Val::Str(r) => {
@@ -591,9 +573,9 @@ fn coerce_to_number_err(state: &LuaState, val: Val, name: &str, arg_n: usize) ->
                 .unwrap_or_default();
             s.trim()
                 .parse::<f64>()
-                .map_err(|_| bad_argument(name, arg_n, "number expected"))
+                .map_err(|_| arg_error(state, arg_n, "number expected"))
         }
-        _ => Err(bad_argument(name, arg_n, "number expected")),
+        _ => Err(arg_error(state, arg_n, "number expected")),
     }
 }
 
@@ -1582,12 +1564,12 @@ impl<'a> MatchState<'a> {
 /// Returns start and end indices (1-based) plus captures, or nil.
 pub fn str_find(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 2)?;
-    let s = check_string(state, "string.find", 0)?;
-    let pat = check_string(state, "string.find", 1)?;
+    let s = check_string(state, 0)?;
+    let pat = check_string(state, 1)?;
 
     let plain_val = arg(state, 3);
 
-    let init = opt_int(state, "string.find", 2, 1).map(|i| posrelat(i, s.len()))?;
+    let init = opt_int(state, 2, 1).map(|i| posrelat(i, s.len()))?;
     let init = (init.max(1) as usize).saturating_sub(1); // Convert to 0-based.
     let plain = checked_truthiness(state, plain_val, BOOLEAN_TEST, None)?;
 
@@ -1680,10 +1662,10 @@ fn push_captures(state: &mut LuaState, ms: &MatchState<'_>, src: &[u8]) -> LuaRe
 /// `string.match(s, pattern [, init])` -- Extract captures from first match.
 pub fn str_match(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 2)?;
-    let s = check_string(state, "string.match", 0)?;
-    let pat = check_string(state, "string.match", 1)?;
+    let s = check_string(state, 0)?;
+    let pat = check_string(state, 1)?;
 
-    let init_raw = opt_int(state, "string.match", 2, 1)?;
+    let init_raw = opt_int(state, 2, 1)?;
     let init = posrelat(init_raw, s.len());
     let init = (init.max(1) as usize).saturating_sub(1);
 
@@ -1835,11 +1817,11 @@ fn gmatch_aux(state: &mut LuaState) -> LuaResult<u32> {
 /// `repl` can be a string, table, or function.
 pub fn str_gsub(state: &mut LuaState) -> LuaResult<u32> {
     check_args(state, 3)?;
-    let s = check_string(state, "string.gsub", 0)?;
-    let pat = check_string(state, "string.gsub", 1)?;
+    let s = check_string(state, 0)?;
+    let pat = check_string(state, 1)?;
     let repl_val = arg(state, 2);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let max_replacements = opt_int(state, "string.gsub", 3, i64::MAX)?.max(0) as usize;
+    let max_replacements = opt_int(state, 3, i64::MAX)?.max(0) as usize;
 
     let anchor = !pat.is_empty() && pat[0] == b'^';
     let pat_start = usize::from(anchor);
@@ -2076,7 +2058,7 @@ pub fn str_dump(state: &mut LuaState) -> LuaResult<u32> {
 
     let func_val = arg(state, 0);
     let Val::Function(closure_ref) = func_val else {
-        return Err(bad_argument("string.dump", 1, "function expected"));
+        return Err(arg_error(state, 1, "function expected"));
     };
 
     // Get the Proto from the closure (must be a Lua closure).
