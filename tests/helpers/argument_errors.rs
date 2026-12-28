@@ -210,6 +210,38 @@ fn each_argument_is_checked_in_the_order_of_lua_5_1() {
     "##);
 }
 
+#[test]
+fn a_nan_has_the_text_of_the_clients() {
+    let mut lua = Lua::new().unwrap();
+    lua.exec(
+        r#"
+        local function is(got, expected) assert(got == expected, tostring(got)) end
+        local zero, inf = 0, 1/0
+        -- The compiler does not fold these; the VM divides.
+        is(tostring(0/0), "-nan(ind)")
+        is(tostring(zero/zero), "-nan(ind)")
+        is(tostring(-(0/0)), "nan")
+        is(tostring(-(zero/zero)), "nan")
+        local nan = zero/zero
+        is("<" .. nan .. ">", "<-nan(ind)>")
+        is(table.concat({ nan, -nan }, " "), "-nan(ind) nan")
+        is(string.len(nan), 9)
+        is(string.format("%.14g", nan), "-nan(ind)")
+        is(string.format("%.14g", -nan), "nan")
+        is(string.format("%G", nan), "-NAN(IND)")
+        is(string.format("%f", nan), "-nan(ind)")
+        is(string.format("%f", -nan), "nan")
+        is(string.format("%+f", -nan), "+nan")
+        is(string.format("%s", nan), "-nan(ind)")
+        is(tostring(inf), "inf")
+        is(string.format("%.14g", -inf), "-inf")
+        -- Text input does not change: strtod reads "nan" without the sign.
+        is(tostring(tonumber("nan")), "nan")
+    "#,
+    )
+    .unwrap();
+}
+
 fn freeze(state: &mut LuaState) -> LuaResult<u32> {
     let value = state.stack_get(state.base);
     let rilua::Val::Table(table) = value else {

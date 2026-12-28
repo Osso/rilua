@@ -8,7 +8,7 @@ use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
 use crate::vm::string::LuaString;
-use crate::vm::value::{Userdata, Val};
+use crate::vm::value::{Userdata, Val, nan_text};
 
 // ---------------------------------------------------------------------------
 // Argument helpers (same pattern as base.rs)
@@ -749,20 +749,21 @@ fn format_float(
     // Handle NaN and infinity specially to match C printf behavior.
     if n.is_nan() || n.is_infinite() {
         let upper = matches!(spec_char, 'E' | 'G');
-        let mut formatted = if n.is_nan() {
-            if upper {
-                "nan".to_uppercase()
-            } else {
-                "nan".to_string()
-            }
-        } else if upper {
-            "inf".to_uppercase()
+        let text = if n.is_nan() {
+            nan_text(n)
+        } else if n.is_sign_negative() {
+            "-inf"
         } else {
-            "inf".to_string()
+            "inf"
+        };
+        let mut formatted = if upper {
+            text.to_uppercase()
+        } else {
+            text.to_string()
         };
         // Sign handling.
         if n.is_sign_negative() {
-            formatted.insert(0, '-');
+            // The text already has its sign.
         } else if plus_sign {
             formatted.insert(0, '+');
         } else if space_sign {
@@ -828,35 +829,6 @@ fn format_float(
 
 /// Format a float using %g/%G rules.
 fn format_g(n: f64, prec: usize, upper: bool) -> String {
-    // Special cases: NaN and infinity are handled by format_float's sign logic,
-    // but we need to handle them here for standalone %g calls.
-    if n.is_nan() {
-        // Match C printf: lowercase, with sign.
-        return if upper {
-            if n.is_sign_negative() {
-                "-NAN".to_string()
-            } else {
-                "NAN".to_string()
-            }
-        } else if n.is_sign_negative() {
-            "-nan".to_string()
-        } else {
-            "nan".to_string()
-        };
-    }
-    if n.is_infinite() {
-        return if upper {
-            if n < 0.0 {
-                "-INF".to_string()
-            } else {
-                "INF".to_string()
-            }
-        } else if n < 0.0 {
-            "-inf".to_string()
-        } else {
-            "inf".to_string()
-        };
-    }
     if n == 0.0 {
         // Preserve negative zero.
         return if n.is_sign_negative() {

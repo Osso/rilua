@@ -8,12 +8,13 @@ use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
 use crate::vm::table::Table;
+use crate::vm::value::append_lua_number_bytes;
 use crate::vm::value::{Userdata, Val};
 
 use crate::platform::{
-    self, LibcFile, c_fprintf_number, c_fscanf_number, c_pclose, c_popen, c_stderr, c_stdin,
-    c_stdout, clearerr, fclose, ferror, fflush, fgets, fopen, fread, fseek, ftell, fwrite, getc,
-    setvbuf, strlen, tmpfile, ungetc,
+    self, LibcFile, c_fscanf_number, c_pclose, c_popen, c_stderr, c_stdin, c_stdout, clearerr,
+    fclose, ferror, fflush, fgets, fopen, fread, fseek, ftell, fwrite, getc, setvbuf, strlen,
+    tmpfile, ungetc,
 };
 
 /// fseek whence constants (POSIX).
@@ -458,9 +459,11 @@ fn g_write(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResu
         let val = arg(state, i);
         match val {
             Val::Num(d) => {
-                // fprintf(f, LUA_NUMBER_FMT, d) where LUA_NUMBER_FMT is "%.14g"
-                let ok = c_fprintf_number(fp, d) > 0;
-                status = status && ok;
+                // `LUA_NUMBER_FMT`, with the clients' NaN and infinity texts.
+                let mut text = Vec::new();
+                append_lua_number_bytes(&mut text, d);
+                let written = unsafe { fwrite(text.as_ptr(), 1, text.len(), fp) };
+                status = status && (written == text.len());
             }
             Val::Str(r) => {
                 let data = state

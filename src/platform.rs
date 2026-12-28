@@ -31,8 +31,8 @@ pub(crate) enum LibcFile {}
 // Portable C functions (identical on all native platforms)
 // ---------------------------------------------------------------------------
 
-// On MSVC, `fprintf`/`fscanf` are inline functions in headers since VS2015.
-// The non-inline definitions live in `legacy_stdio_definitions.lib`.
+// On MSVC, `fscanf` is an inline function in headers since VS2015.
+// The non-inline definition lives in `legacy_stdio_definitions.lib`.
 // All other C runtime functions are in `ucrt.lib`.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
@@ -57,7 +57,6 @@ unsafe extern "C" {
     pub(crate) fn setvbuf(stream: *mut LibcFile, buf: *mut u8, mode: i32, size: usize) -> i32;
     pub(crate) fn tmpfile() -> *mut LibcFile;
     pub(crate) fn fscanf(stream: *mut LibcFile, format: *const u8, ...) -> i32;
-    pub(crate) fn fprintf(stream: *mut LibcFile, format: *const u8, ...) -> i32;
     pub(crate) fn strlen(s: *const core::ffi::c_char) -> usize;
 
     // Number parsing / locale
@@ -377,31 +376,11 @@ pub(crate) use wasm_stubs::{
 };
 
 // ---------------------------------------------------------------------------
-// fprintf/fscanf wrappers for number I/O
+// fscanf wrapper for number input
 // ---------------------------------------------------------------------------
 //
-// fprintf and fscanf are C variadic functions. Rust stable cannot declare
-// variadic fn signatures outside extern "C" blocks. Instead of exposing
-// them directly, we provide purpose-specific wrappers that io.rs calls.
-
-/// Writes a float to `stream` using C's `fprintf(stream, "%.14g", d)`.
-///
-/// Returns the number of bytes written, or a negative value on error.
-/// On WASM, always returns -1 (no I/O).
-#[allow(unsafe_code)]
-pub(crate) fn c_fprintf_number(stream: *mut LibcFile, d: f64) -> i32 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (stream, d);
-        -1
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let fmt = b"%.14g\0";
-        // SAFETY: fprintf is a C function, stream must be a valid FILE*.
-        unsafe { fprintf(stream, fmt.as_ptr(), d) }
-    }
-}
+// fscanf is a C variadic function. Rust stable cannot declare variadic fn
+// signatures outside extern "C" blocks, so io.rs calls this wrapper.
 
 /// Reads a float from `stream` using C's `fscanf(stream, "%lf", &d)`.
 ///
