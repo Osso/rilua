@@ -3,6 +3,7 @@
 //! Reference: `liolib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::stdlib::arg_error;
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
@@ -81,14 +82,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn bad_argument(name: &str, n: usize, msg: &str) -> LuaError {
-    LuaError::Runtime(RuntimeError {
-        message: format!("bad argument #{n} to '{name}' ({msg})"),
-        level: 0,
-        traceback: vec![],
-    })
-}
-
 fn runtime_error(msg: String) -> LuaError {
     LuaError::Runtime(RuntimeError {
         message: msg,
@@ -97,7 +90,7 @@ fn runtime_error(msg: String) -> LuaError {
     })
 }
 
-fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Vec<u8>> {
+fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
     let val = arg(state, n);
     match val {
         Val::Str(r) => state
@@ -105,17 +98,17 @@ fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Vec<u8>> {
             .string_arena
             .get(r)
             .map(|s| s.data().to_vec())
-            .ok_or_else(|| bad_argument(name, n + 1, "string expected")),
+            .ok_or_else(|| arg_error(state, n + 1, "string expected")),
         Val::Num(_) => Ok(format!("{val}").into_bytes()),
-        _ => Err(bad_argument(name, n + 1, "string expected")),
+        _ => Err(arg_error(state, n + 1, "string expected")),
     }
 }
 
-fn opt_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Option<Vec<u8>>> {
+fn opt_string(state: &LuaState, n: usize) -> LuaResult<Option<Vec<u8>>> {
     if nargs(state) <= n || matches!(arg(state, n), Val::Nil) {
         Ok(None)
     } else {
-        check_string(state, name, n).map(Some)
+        check_string(state, n).map(Some)
     }
 }
 
@@ -299,7 +292,7 @@ fn aux_close(state: &mut LuaState, ud_ref: GcRef<Userdata>) -> LuaResult<u32> {
 /// Matches PUC-Rio's `io_type` in `liolib.c`.
 pub fn io_type(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) == 0 {
-        return Err(bad_argument("type", 1, "value expected"));
+        return Err(arg_error(state, 1, "value expected"));
     }
     let val = arg(state, 0);
     let Val::Userdata(ud_ref) = val else {
@@ -345,8 +338,8 @@ pub fn io_type(state: &mut LuaState) -> LuaResult<u32> {
 /// Matches PUC-Rio's `io_open` in `liolib.c`.
 #[allow(unsafe_code)]
 pub fn io_open(state: &mut LuaState) -> LuaResult<u32> {
-    let filename = check_string(state, "open", 0)?;
-    let mode = opt_string(state, "open", 1)?.unwrap_or_else(|| b"r".to_vec());
+    let filename = check_string(state, 0)?;
+    let mode = opt_string(state, 1)?.unwrap_or_else(|| b"r".to_vec());
 
     // Create file handle (initially closed).
     let (ud_ref, ud_val) = newfile(state)?;
@@ -480,8 +473,8 @@ fn g_write(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResu
                 status = status && (written == len);
             }
             _ => {
-                return Err(bad_argument(
-                    "write",
+                return Err(arg_error(
+                    state,
                     i - first_arg + 1,
                     "string or number expected",
                 ));
@@ -670,7 +663,7 @@ fn g_read(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResul
                     .unwrap_or_default();
                 // Must start with '*'.
                 if data.first() != Some(&b'*') {
-                    return Err(bad_argument("read", i - first_arg + 1, "invalid option"));
+                    return Err(arg_error(state, i - first_arg + 1, "invalid option"));
                 }
                 match data.get(1) {
                     Some(b'n') => {
@@ -688,12 +681,12 @@ fn g_read(state: &mut LuaState, fp: *mut LibcFile, first_arg: usize) -> LuaResul
                         count += 1;
                     }
                     _ => {
-                        return Err(bad_argument("read", i - first_arg + 1, "invalid format"));
+                        return Err(arg_error(state, i - first_arg + 1, "invalid format"));
                     }
                 }
             }
             _ => {
-                return Err(bad_argument("read", i - first_arg + 1, "invalid option"));
+                return Err(arg_error(state, i - first_arg + 1, "invalid option"));
             }
         }
     }
@@ -740,12 +733,7 @@ fn g_iofile(state: &mut LuaState, key: &str, mode: &str) -> LuaResult<u32> {
         let val = arg(state, 0);
         if let Val::Str(_) = val {
             // String argument: open the file.
-            let func_name = if key == IO_INPUT_KEY {
-                "input"
-            } else {
-                "output"
-            };
-            let filename = check_string(state, func_name, 0)?;
+            let filename = check_string(state, 0)?;
             let (ud_ref, ud_val) = newfile(state)?;
 
             let mut fname_c = filename.clone();
@@ -757,11 +745,7 @@ fn g_iofile(state: &mut LuaState, key: &str, mode: &str) -> LuaResult<u32> {
             if fp.is_null() {
                 let fname_str = String::from_utf8_lossy(&filename);
                 let os_err = std::io::Error::last_os_error();
-                return Err(bad_argument(
-                    func_name,
-                    1,
-                    &format!("{fname_str}: {os_err}"),
-                ));
+                return Err(arg_error(state, 1, &format!("{fname_str}: {os_err}")));
             }
 
             let ud = state
@@ -812,12 +796,12 @@ pub fn f_seek(state: &mut LuaState) -> LuaResult<u32> {
     let fp = tofile(state, 0)?;
 
     // Parse whence (default "cur").
-    let whence_str = opt_string(state, "seek", 1)?.unwrap_or_else(|| b"cur".to_vec());
+    let whence_str = opt_string(state, 1)?.unwrap_or_else(|| b"cur".to_vec());
     let whence = match whence_str.as_slice() {
         b"set" => SEEK_SET,
         b"cur" => SEEK_CUR,
         b"end" => SEEK_END,
-        _ => return Err(bad_argument("seek", 2, "invalid option")),
+        _ => return Err(arg_error(state, 2, "invalid option")),
     };
 
     // Parse offset (default 0).
@@ -829,7 +813,7 @@ pub fn f_seek(state: &mut LuaState) -> LuaResult<u32> {
                     d as i64
                 }
             }
-            _ => return Err(bad_argument("seek", 3, "number expected")),
+            _ => return Err(arg_error(state, 3, "number expected")),
         }
     } else {
         0
@@ -858,12 +842,12 @@ pub fn f_seek(state: &mut LuaState) -> LuaResult<u32> {
 pub fn f_setvbuf(state: &mut LuaState) -> LuaResult<u32> {
     let fp = tofile(state, 0)?;
 
-    let mode_str = check_string(state, "setvbuf", 1)?;
+    let mode_str = check_string(state, 1)?;
     let mode = match mode_str.as_slice() {
         b"no" => IONBF,
         b"full" => IOFBF,
         b"line" => IOLBF,
-        _ => return Err(bad_argument("setvbuf", 1, "invalid option")),
+        _ => return Err(arg_error(state, 1, "invalid option")),
     };
 
     let size = if nargs(state) > 2 && !matches!(arg(state, 2), Val::Nil) {
@@ -994,7 +978,7 @@ pub fn io_lines(state: &mut LuaState) -> LuaResult<u32> {
     }
 
     // Open the file for reading.
-    let filename = check_string(state, "lines", 0)?;
+    let filename = check_string(state, 0)?;
     let (ud_ref, ud_val) = newfile(state)?;
 
     let mut fname_c = filename.clone();
@@ -1005,7 +989,7 @@ pub fn io_lines(state: &mut LuaState) -> LuaResult<u32> {
     if fp.is_null() {
         let fname_str = String::from_utf8_lossy(&filename);
         let os_err = std::io::Error::last_os_error();
-        return Err(bad_argument("lines", 1, &format!("{fname_str}: {os_err}")));
+        return Err(arg_error(state, 1, &format!("{fname_str}: {os_err}")));
     }
 
     let ud = state
@@ -1060,8 +1044,8 @@ pub fn io_tmpfile(state: &mut LuaState) -> LuaResult<u32> {
 /// Matches PUC-Rio's `io_popen` in `liolib.c`.
 #[allow(unsafe_code)]
 pub fn io_popen(state: &mut LuaState) -> LuaResult<u32> {
-    let command = check_string(state, "popen", 0)?;
-    let mode = opt_string(state, "popen", 1)?.unwrap_or_else(|| b"r".to_vec());
+    let command = check_string(state, 0)?;
+    let mode = opt_string(state, 1)?.unwrap_or_else(|| b"r".to_vec());
 
     let (ud_ref, ud_val) = newfile(state)?;
 
