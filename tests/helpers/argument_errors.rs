@@ -2,7 +2,7 @@
 
 use rilua::stdlib::{arg_error, get_where};
 use rilua::vm::state::LuaState;
-use rilua::{Lua, LuaApi, LuaApiMut, LuaResult};
+use rilua::{Lua, LuaApiMut, LuaResult};
 
 fn check(state: &mut LuaState) -> LuaResult<u32> {
     Err(arg_error(state, 2, "boom"))
