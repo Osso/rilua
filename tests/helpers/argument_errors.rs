@@ -167,3 +167,23 @@ fn a_frozen_table_keeps_its_metatable_after_the_other_checks() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_write_to_a_frozen_table_has_the_native_text() {
+    let mut lua = Lua::new().unwrap();
+    lua.register_function("freeze", freeze).unwrap();
+    lua.exec(
+        r#"
+        local frozen = freeze({ 1 })
+        for _, write in ipairs({
+            function() frozen.key = 1 end,
+            function() rawset(frozen, 1, 2) end,
+            function() table.insert(frozen, 2) end,
+        }) do
+            local ok, e = pcall(write)
+            assert(not ok and e:find("attempted to perform indexed assignment on a frozen table", 1, true), e)
+        end
+    "#,
+    )
+    .unwrap();
+}

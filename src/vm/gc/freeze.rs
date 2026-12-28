@@ -442,7 +442,7 @@ mod tests {
         ] {
             let result = lua.exec(write);
             assert!(
-                matches!(&result, Err(err) if format!("{err}").contains("read-only table")),
+                matches!(&result, Err(err) if format!("{err}").contains("frozen table")),
                 "{write}: {result:?}"
             );
         }
@@ -467,7 +467,7 @@ mod tests {
             .make_read_only();
         let result = lua.exec("table.sort(shallow_root)");
         assert!(
-            matches!(&result, Err(err) if format!("{err}").contains("read-only table")),
+            matches!(&result, Err(err) if format!("{err}").contains("frozen table")),
             "{result:?}"
         );
         lua.exec("assert(shallow_root[1] == 2 and shallow_root[2] == 1)")

@@ -108,7 +108,9 @@ fn swap_sort_values(
         crate::table_security::TableAccess::IndexedAssignment,
     )?;
     if state.gc.tables.get(tref).is_some_and(Table::is_read_only) {
-        return Err(simple_error("attempt to modify a read-only table".into()));
+        return Err(simple_error(
+            "attempted to perform indexed assignment on a frozen table".into(),
+        ));
     }
     if left_idx == right_idx {
         return Ok(());

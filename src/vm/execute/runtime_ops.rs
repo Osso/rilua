@@ -863,7 +863,9 @@ pub(super) fn ensure_table_not_frozen(state: &LuaState, table_ref: GcRef<Table>)
         .get(table_ref)
         .is_some_and(Table::is_read_only)
     {
-        return Err(runtime_error_simple("attempt to modify a read-only table"));
+        return Err(runtime_error_simple(
+            "attempted to perform indexed assignment on a frozen table",
+        ));
     }
     Ok(())
 }

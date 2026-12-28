@@ -1184,7 +1184,9 @@ impl Table {
         strings: &Arena<LuaString>,
     ) -> LuaResult<usize> {
         if self.read_only {
-            return Err(runtime_error("attempt to modify a read-only table"));
+            return Err(runtime_error(
+                "attempted to perform indexed assignment on a frozen table",
+            ));
         }
         // Invalidate metamethod cache for `__` keys.
         if let Val::Str(r) = key
