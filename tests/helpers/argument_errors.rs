@@ -154,7 +154,7 @@ fn a_type_error_names_the_expected_and_the_given_type() {
         local cases = {
             { function() table.concat(1) end, "#1 to 'concat' (table expected, got number)" },
             { function() next(nil) end, "#1 to 'next' (table expected, got nil)" },
-            { function() next() end, "#1 to 'next' (value expected)" },
+            { function() next() end, "#1 to 'next' (table expected, got no value)" },
             { function() table.insert(1, 2) end, "#1 to 'insert' (table expected, got number)" },
             { function() table.foreach({}, 1) end, "#2 to 'foreach' (function expected, got number)" },
             { function() string.len({}) end, "#1 to 'len' (string expected, got table)" },
