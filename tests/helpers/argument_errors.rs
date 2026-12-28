@@ -74,3 +74,30 @@ fn a_missing_argument_names_the_function_from_the_call() {
         assert(e == "chunk:1: bad argument #1 to 'f' (value expected)", e)
     "#);
 }
+
+#[test]
+fn library_functions_report_the_call_that_failed() {
+    run(r#"
+        local e = message(function() local f = string.rep f() end)
+        assert(e == "chunk:1: bad argument #2 to 'f' (value expected)", e)
+        e = message(function() ("x"):rep("y") end)
+        assert(e:find("^chunk:1: bad argument #1 to 'rep' %(number expected"), e)
+        e = message(function() local t = { rep = string.rep } t:rep(1) end)
+        assert(e == "chunk:1: calling 'rep' on bad self (string expected)", e)
+        local ok
+        ok, e = pcall(string.rep)
+        assert(not ok and e == "bad argument #2 to '?' (value expected)", e)
+        e = message(function() return math.floor("x") end)
+        assert(e == "chunk:1: bad argument #1 to 'floor' (number expected)", e)
+    "#);
+}
+
+#[test]
+fn a_failed_pairs_call_names_pairs_and_its_caller() {
+    run(r#"
+        local e = message(function() pairs(1) end)
+        assert(e == "chunk:1: bad argument #1 to 'pairs' (table expected)", e)
+        e = message(function() for k in pairs, 1 do end end)
+        assert(e:find("^chunk:1: bad argument #1 to "), e)
+    "#);
+}
