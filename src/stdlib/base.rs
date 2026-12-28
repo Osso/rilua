@@ -5,6 +5,7 @@
 use std::io::Write;
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::stdlib::arg_error;
 use crate::table_security::{BOOLEAN_TEST, checked_secret_equality, checked_truthiness};
 use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::execute;
@@ -55,9 +56,9 @@ fn simple_error(msg: String) -> LuaError {
 }
 
 /// Check minimum argument count.
-fn check_args(name: &str, state: &LuaState, min: usize) -> LuaResult<()> {
+fn check_args(state: &LuaState, min: usize) -> LuaResult<()> {
     if nargs(state) < min {
-        Err(bad_argument(name, min, "value expected"))
+        Err(arg_error(state, min, "value expected"))
     } else {
         Ok(())
     }
@@ -144,7 +145,7 @@ pub fn lua_print(state: &mut LuaState) -> LuaResult<u32> {
 /// Returns the type name as a string.
 /// Reference: `luaB_type` in `lbaselib.c`.
 pub fn lua_type(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("type", state, 1)?;
+    check_args(state, 1)?;
     let val = arg(state, 0);
     let r = state.gc.type_name_ref(val);
     state.push(Val::Str(r));
@@ -165,7 +166,7 @@ pub fn lua_type(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_tostring` in `lbaselib.c`.
 pub fn lua_tostring(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("tostring", state, 1)?;
+    check_args(state, 1)?;
     let val = arg(state, 0);
 
     // Check __tostring metamethod.
@@ -230,7 +231,7 @@ fn val_to_str(state: &mut LuaState, val: Val) -> Val {
 ///
 /// Reference: `luaB_tonumber` in `lbaselib.c`.
 pub fn lua_tonumber(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("tonumber", state, 1)?;
+    check_args(state, 1)?;
     let val = arg(state, 0);
     let base_arg = arg(state, 1);
 
@@ -289,7 +290,7 @@ pub fn lua_tonumber(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_assert` in `lbaselib.c`.
 pub fn lua_assert(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("assert", state, 1)?;
+    check_args(state, 1)?;
     let val = arg(state, 0);
 
     if !checked_truthiness(state, val, BOOLEAN_TEST, None)? {
@@ -392,7 +393,7 @@ pub fn lua_error(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_pcall` in `lbaselib.c`.
 pub fn lua_pcall(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("pcall", state, 1)?;
+    check_args(state, 1)?;
 
     let func_pos = state.base; // The function to call is pcall's first argument.
     let n_call_args = nargs(state) - 1; // Arguments to pass to the function.
@@ -469,7 +470,7 @@ pub fn lua_pcall(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_xpcall` in `lbaselib.c`.
 pub fn lua_xpcall(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("xpcall", state, 2)?;
+    check_args(state, 2)?;
 
     let func_val = arg(state, 0);
     let handler_val = arg(state, 1);
@@ -567,7 +568,7 @@ pub fn lua_xpcall(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_setmetatable` in `lbaselib.c`.
 pub fn lua_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("setmetatable", state, 2)?;
+    check_args(state, 2)?;
     let table_val = arg(state, 0);
     let mt_val = arg(state, 1);
 
@@ -636,7 +637,7 @@ pub fn lua_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_getmetatable` in `lbaselib.c`.
 pub fn lua_getmetatable(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("getmetatable", state, 1)?;
+    check_args(state, 1)?;
     let val = arg(state, 0);
 
     if let Val::Table(table_ref) = val {
@@ -679,7 +680,7 @@ pub fn lua_getmetatable(state: &mut LuaState) -> LuaResult<u32> {
 /// Gets a value from a table without invoking metamethods.
 /// Reference: `luaB_rawget` in `lbaselib.c`.
 pub fn lua_rawget(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("rawget", state, 2)?;
+    check_args(state, 2)?;
     let table_val = arg(state, 0);
     let key = arg(state, 1);
 
@@ -707,7 +708,7 @@ pub fn lua_rawget(state: &mut LuaState) -> LuaResult<u32> {
 /// Sets a value in a table without invoking metamethods.
 /// Reference: `luaB_rawset` in `lbaselib.c`.
 pub fn lua_rawset(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("rawset", state, 3)?;
+    check_args(state, 3)?;
     let table_val = arg(state, 0);
     let key = arg(state, 1);
     let value = arg(state, 2);
@@ -763,7 +764,7 @@ pub(crate) fn rawset_for_caller(
 /// Compares two values without invoking metamethods.
 /// Reference: `luaB_rawequal` in `lbaselib.c`.
 pub fn lua_rawequal(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("rawequal", state, 2)?;
+    check_args(state, 2)?;
     let v1 = arg(state, 0);
     let v2 = arg(state, 1);
 
@@ -784,7 +785,7 @@ pub fn lua_rawequal(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_select` in `lbaselib.c`.
 pub fn lua_select(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("select", state, 1)?;
+    check_args(state, 1)?;
     let n = nargs(state);
     let idx_val = arg(state, 0);
 
@@ -836,7 +837,7 @@ pub fn lua_select(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_unpack` in `lbaselib.c`.
 pub fn lua_unpack(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("unpack", state, 1)?;
+    check_args(state, 1)?;
     let list_val = arg(state, 0);
     let i_val = arg(state, 1);
     let j_val = arg(state, 2);
@@ -911,7 +912,7 @@ pub fn lua_unpack(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_next` in `lbaselib.c`.
 pub fn lua_next(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("next", state, 1)?;
+    check_args(state, 1)?;
     let table_val = arg(state, 0);
     let key = arg(state, 1); // defaults to nil if omitted
 
@@ -953,7 +954,7 @@ pub fn lua_pairs(state: &mut LuaState) -> LuaResult<u32> {
     if state.in_leaf_call() && !matches!(arg(state, 0), Val::Table(_)) {
         return Ok(crate::LEAF_FALLBACK_RESULT);
     }
-    check_args("pairs", state, 1)?;
+    check_args(state, 1)?;
     let table_val = arg(state, 0);
 
     let Val::Table(table_ref) = table_val else {
@@ -1034,7 +1035,7 @@ fn ipairs_aux(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_ipairs` in `lbaselib.c`.
 pub fn lua_ipairs(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("ipairs", state, 1)?;
+    check_args(state, 1)?;
     let table_val = arg(state, 0);
 
     let Val::Table(table_ref) = table_val else {
@@ -1070,7 +1071,7 @@ pub fn lua_ipairs(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_loadstring` in `lbaselib.c`.
 pub fn lua_loadstring(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("loadstring", state, 1)?;
+    check_args(state, 1)?;
     let src_val = arg(state, 0);
     let name_val = arg(state, 1);
 
@@ -1253,7 +1254,7 @@ fn call_load_reader(state: &mut LuaState, func_val: Val) -> Result<Option<Vec<u8
 ///
 /// Reference: `luaB_load` in `lbaselib.c`.
 pub fn lua_load(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("load", state, 1)?;
+    check_args(state, 1)?;
     let func_val = arg(state, 0);
     let name_val = arg(state, 1);
 
@@ -1671,7 +1672,7 @@ pub fn lua_getfenv(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// Reference: `luaB_setfenv` in `lbaselib.c`.
 pub fn lua_setfenv(state: &mut LuaState) -> LuaResult<u32> {
-    check_args("setfenv", state, 2)?;
+    check_args(state, 2)?;
     let f_val = arg(state, 0);
     let table_val = arg(state, 1);
 

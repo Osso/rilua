@@ -63,3 +63,14 @@ fn a_caller_that_is_not_lua_gives_no_position_and_no_name() {
         assert(e == "bad argument #2 to '?' (boom)", e)
     "#);
 }
+
+#[test]
+fn a_missing_argument_names_the_function_from_the_call() {
+    run(r#"
+        local ok, e = pcall(getmetatable)
+        assert(not ok and e == "bad argument #1 to '?' (value expected)", e)
+        local f = getmetatable
+        e = message(function() f() end)
+        assert(e == "chunk:1: bad argument #1 to 'f' (value expected)", e)
+    "#);
+}
