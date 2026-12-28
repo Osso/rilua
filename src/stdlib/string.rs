@@ -29,14 +29,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn check_args(state: &LuaState, min: usize) -> LuaResult<()> {
-    if nargs(state) < min {
-        Err(arg_error(state, min, "value expected"))
-    } else {
-        Ok(())
-    }
-}
-
 /// Extracts a string argument as bytes. Returns the byte slice data as a Vec.
 fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
     let val = arg(state, n);
@@ -101,7 +93,6 @@ fn posrelat(pos: i64, len: usize) -> i64 {
 
 /// `string.len(s)` -- Returns the length of a string.
 pub fn str_len(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let s = check_string(state, 0)?;
     #[allow(clippy::cast_precision_loss)]
     let len = s.len() as f64;
@@ -115,7 +106,6 @@ pub fn str_len(state: &mut LuaState) -> LuaResult<u32> {
 
 /// `string.byte(s [, i [, j]])` -- Returns byte values of characters.
 pub fn str_byte(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let s = check_string(state, 0)?;
     let len = s.len();
 
@@ -170,7 +160,6 @@ pub fn str_char(state: &mut LuaState) -> LuaResult<u32> {
 
 /// `string.sub(s, i [, j])` -- Returns a substring.
 pub fn str_sub(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 2)?;
     let s = check_string(state, 0)?;
     let len = s.len();
 
@@ -244,7 +233,6 @@ const MAX_STRING_SIZE: usize = (u32::MAX - 2) as usize;
 
 /// `string.rep(s, n)` -- Returns a string repeated n times.
 pub fn str_rep(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 2)?;
     let s = check_string(state, 0)?;
     let n = check_int(state, 1)?;
 
@@ -276,7 +264,6 @@ pub fn str_rep(state: &mut LuaState) -> LuaResult<u32> {
 
 /// `string.reverse(s)` -- Returns the string reversed.
 pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let s = check_string(state, 0)?;
     let mut reversed = s;
     reversed.reverse();
@@ -293,7 +280,6 @@ pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
 /// Uses libc `tolower` for locale-aware conversion (matching PUC-Rio).
 #[allow(unsafe_code)]
 pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let s = check_string(state, 0)?;
     let lowered: Vec<u8> = s
         .iter()
@@ -312,7 +298,6 @@ pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
 /// Uses libc `toupper` for locale-aware conversion (matching PUC-Rio).
 #[allow(unsafe_code)]
 pub fn str_upper(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let s = check_string(state, 0)?;
     let uppered: Vec<u8> = s
         .iter()
@@ -337,7 +322,6 @@ const LUA_MAXCAPTURES: usize = 32;
 ///
 /// Reference: `str_format` in `lstrlib.c`.
 pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
     let fmt = check_string(state, 0)?;
     let secret_result = (0..nargs(state)).any(|index| is_secret_value(state, arg(state, index)));
     let mut result = Vec::new();
@@ -1560,7 +1544,6 @@ impl<'a> MatchState<'a> {
 ///
 /// Returns start and end indices (1-based) plus captures, or nil.
 pub fn str_find(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 2)?;
     let s = check_string(state, 0)?;
     let pat = check_string(state, 1)?;
 
@@ -1658,7 +1641,6 @@ fn push_captures(state: &mut LuaState, ms: &MatchState<'_>, src: &[u8]) -> LuaRe
 
 /// `string.match(s, pattern [, init])` -- Extract captures from first match.
 pub fn str_match(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 2)?;
     let s = check_string(state, 0)?;
     let pat = check_string(state, 1)?;
 
@@ -1699,7 +1681,6 @@ pub fn str_match(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// We implement this by creating a Rust closure that holds state.
 pub fn str_gmatch(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 2)?;
     let s_val = arg(state, 0);
     let pat_val = arg(state, 1);
 
@@ -1813,12 +1794,16 @@ fn gmatch_aux(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// `repl` can be a string, table, or function.
 pub fn str_gsub(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 3)?;
     let s = check_string(state, 0)?;
     let pat = check_string(state, 1)?;
     let repl_val = arg(state, 2);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_replacements = opt_int(state, 3, i64::MAX)?.max(0) as usize;
+
+    // `luaL_argcheck` on the replacement comes after argument 4.
+    if nargs(state) < 3 {
+        return Err(arg_error(state, 3, "string/function/table expected"));
+    }
 
     let anchor = !pat.is_empty() && pat[0] == b'^';
     let pat_start = usize::from(anchor);
@@ -2051,8 +2036,6 @@ fn val_to_replacement(
 ///
 /// Stub: not yet implemented (requires bytecode serialization).
 pub fn str_dump(state: &mut LuaState) -> LuaResult<u32> {
-    check_args(state, 1)?;
-
     let func_val = arg(state, 0);
     let Val::Function(closure_ref) = func_val else {
         return Err(type_error(state, 0, "function"));

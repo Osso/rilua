@@ -79,14 +79,14 @@ fn a_missing_argument_names_the_function_from_the_call() {
 fn library_functions_report_the_call_that_failed() {
     run(r#"
         local e = message(function() local f = string.rep f() end)
-        assert(e == "chunk:1: bad argument #2 to 'f' (value expected)", e)
+        assert(e == "chunk:1: bad argument #1 to 'f' (string expected, got no value)", e)
         e = message(function() ("x"):rep("y") end)
         assert(e:find("^chunk:1: bad argument #1 to 'rep' %(number expected, got string"), e)
         e = message(function() local t = { rep = string.rep } t:rep(1) end)
         assert(e == "chunk:1: calling 'rep' on bad self (string expected, got table)", e)
         local ok
         ok, e = pcall(string.rep)
-        assert(not ok and e == "bad argument #2 to '?' (value expected)", e)
+        assert(not ok and e == "bad argument #1 to '?' (string expected, got no value)", e)
         e = message(function() return math.floor("x") end)
         assert(e == "chunk:1: bad argument #1 to 'floor' (number expected, got string)", e)
     "#);
@@ -165,6 +165,43 @@ fn a_type_error_names_the_expected_and_the_given_type() {
             { function() io.stdout:setvbuf("x") end, "#1 to 'setvbuf' (invalid option)" },
             { function() os.time(1) end, "#1 to 'time' (table expected, got number)" },
             { function() debug.setfenv({}) end, "#2 to 'setfenv' (table expected, got no value)" },
+        }
+        for _, case in ipairs(cases) do
+            local e = message(case[1])
+            assert(e == "chunk:1: bad argument " .. case[2], e)
+        end
+    "##);
+}
+
+#[test]
+fn each_argument_is_checked_in_the_order_of_lua_5_1() {
+    run(r##"
+        local cases = {
+            { function() type() end, "#1 to 'type' (value expected)" },
+            { function() tostring() end, "#1 to 'tostring' (value expected)" },
+            { function() assert() end, "#1 to 'assert' (value expected)" },
+            { function() pcall() end, "#1 to 'pcall' (value expected)" },
+            { function() xpcall(print) end, "#2 to 'xpcall' (value expected)" },
+            { function() rawequal() end, "#1 to 'rawequal' (value expected)" },
+            { function() rawequal(1) end, "#2 to 'rawequal' (value expected)" },
+            { function() rawget() end, "#1 to 'rawget' (table expected, got no value)" },
+            { function() rawget({}) end, "#2 to 'rawget' (value expected)" },
+            { function() rawset(1) end, "#1 to 'rawset' (table expected, got number)" },
+            { function() rawset({}, 1) end, "#3 to 'rawset' (value expected)" },
+            { function() setmetatable({}) end, "#2 to 'setmetatable' (nil or table expected)" },
+            { function() setmetatable() end, "#1 to 'setmetatable' (table expected, got no value)" },
+            { function() tonumber() end, "#1 to 'tonumber' (value expected)" },
+            { function() tonumber(nil, {}) end, "#2 to 'tonumber' (number expected, got table)" },
+            { function() tonumber({}, 99) end, "#1 to 'tonumber' (string expected, got table)" },
+            { function() pairs() end, "#1 to 'pairs' (table expected, got no value)" },
+            { function() select() end, "#1 to 'select' (number expected, got no value)" },
+            { function() setfenv() end, "#2 to 'setfenv' (table expected, got no value)" },
+            { function() string.rep() end, "#1 to 'rep' (string expected, got no value)" },
+            { function() string.sub("x") end, "#2 to 'sub' (number expected, got no value)" },
+            { function() string.find() end, "#1 to 'find' (string expected, got no value)" },
+            { function() string.gsub("x", "y") end, "#3 to 'gsub' (string/function/table expected)" },
+            { function() table.concat(1, {}) end, "#2 to 'concat' (string expected, got table)" },
+            { function() debug.getupvalue(1) end, "#2 to 'getupvalue' (number expected, got no value)" },
         }
         for _, case in ipairs(cases) do
             local e = message(case[1])

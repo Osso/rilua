@@ -216,8 +216,6 @@ pub fn tab_maxn(state: &mut LuaState) -> LuaResult<u32> {
 
 #[allow(clippy::many_single_char_names)]
 pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, 0)?;
-
     // sep (default "")
     let sep = match arg(state, 1) {
         Val::Nil => Vec::new(),
@@ -229,6 +227,8 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
         Val::Num(n) => format!("{}", Val::Num(n)).into_bytes(),
         _ => return Err(type_error(state, 1, "string")),
     };
+
+    let tref = check_table(state, 0)?;
 
     // i (default 1)
     let i = match arg(state, 2) {

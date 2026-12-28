@@ -1400,10 +1400,10 @@ pub fn db_setlocal(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
+    let n = check_number(state, 1)? as usize;
     let Val::Function(cl_ref) = arg(state, 0) else {
         return Err(type_error(state, 0, "function"));
     };
-    let n = check_number(state, 1)? as usize;
 
     let cl = state
         .gc
@@ -1443,10 +1443,10 @@ pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn db_setupvalue(state: &mut LuaState) -> LuaResult<u32> {
+    let n = check_number(state, 1)? as usize;
     let Val::Function(cl_ref) = arg(state, 0) else {
         return Err(type_error(state, 0, "function"));
     };
-    let n = check_number(state, 1)? as usize;
     let new_val = arg(state, 2);
 
     let is_lua = state.gc.closures.get(cl_ref).is_some_and(Closure::is_lua);
