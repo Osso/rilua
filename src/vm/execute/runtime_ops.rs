@@ -15,13 +15,16 @@ use super::{
     compare_error, gettmbyobj, runtime_error, runtime_error_simple, type_error, val_raw_equal,
 };
 
-/// Gets "source:line: " for a given call stack level.
+/// The position text `"source:line: "` of a call stack level (`luaL_where`).
 ///
-/// Level 0 is the currently running function, level 1 is the caller, etc.
-/// Returns an empty string if the level doesn't exist or has no source info.
+/// Level 0 is the running function, level 1 its direct caller. A Rust function
+/// that prefixes its own error text uses level 1.
 ///
-/// Matches PUC-Rio's `luaL_where`.
-pub(crate) fn get_where(state: &LuaState, level: u32) -> String {
+/// The text is empty when the level does not exist, when its function is a
+/// Rust function, or when the Lua function has no line information. A leaf call
+/// has no frame of its own: there level 0 is already the caller.
+#[must_use]
+pub fn get_where(state: &LuaState, level: u32) -> String {
     let level = level as usize;
     if state.ci < level {
         return String::new();

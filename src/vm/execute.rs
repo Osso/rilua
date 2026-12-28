@@ -13,14 +13,13 @@ mod runtime_ops;
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
 
+pub use self::runtime_ops::get_where;
 pub(crate) use self::runtime_ops::propagate_slot_read_taint;
 use self::runtime_ops::{
     call_bin_tm, call_tm_res, ensure_table_not_frozen, get_tm_for_val, val_equal, val_less_equal,
     val_less_than, vm_concat, vm_gettable, vm_settable,
 };
-pub(crate) use self::runtime_ops::{
-    get_where, l_strcmp, propagate_caller_slot_taint, settle_slot_taint,
-};
+pub(crate) use self::runtime_ops::{l_strcmp, propagate_caller_slot_taint, settle_slot_taint};
 use super::callinfo::{CallInfo, LUA_MULTRET};
 use super::closure::{Closure, LuaClosure, Upvalue};
 use super::debug_info;

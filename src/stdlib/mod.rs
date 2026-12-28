@@ -17,6 +17,7 @@ use std::ops::{BitOr, BitOrAssign};
 use crate::error::{LuaError, LuaResult, RuntimeError};
 use crate::vm::closure::{Closure, RustClosure, RustFn};
 use crate::vm::debug_info;
+pub use crate::vm::execute::get_where;
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
 use crate::vm::table::Table;
@@ -590,7 +591,7 @@ pub fn arg_error(state: &LuaState, narg: usize, msg: &str) -> LuaError {
         }
     };
 
-    let position = crate::vm::execute::get_where(state, 1);
+    let position = get_where(state, 1);
     LuaError::Runtime(RuntimeError {
         message: format!("{position}{message}"),
         level: 0,

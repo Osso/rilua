@@ -1,6 +1,6 @@
 //! Position, name and number of argument errors.
 
-use rilua::stdlib::arg_error;
+use rilua::stdlib::{arg_error, get_where};
 use rilua::vm::state::LuaState;
 use rilua::{Lua, LuaApi, LuaApiMut, LuaResult};
 
@@ -240,6 +240,26 @@ fn a_nan_has_the_text_of_the_clients() {
     "#,
     )
     .unwrap();
+}
+
+fn usage(state: &mut LuaState) -> LuaResult<u32> {
+    let text = format!("{}Usage: usage()", get_where(state, 1));
+    Err(rilua::runtime_error(text))
+}
+
+#[test]
+fn an_embedder_reads_the_position_of_the_lua_caller() {
+    let mut lua = Lua::new().unwrap();
+    lua.register_function("usage", usage).unwrap();
+    lua.set_global(
+        "script",
+        "local ok, e = pcall(function() usage() end)\n\
+         assert(e == 'chunk:1: Usage: usage()', e)\n\
+         ok, e = pcall(usage)\n\
+         assert(e == 'Usage: usage()', e)",
+    )
+    .unwrap();
+    lua.exec("assert(loadstring(script, '=chunk'))()").unwrap();
 }
 
 fn freeze(state: &mut LuaState) -> LuaResult<u32> {
