@@ -21,7 +21,7 @@
 //! `n_ccalls == 0`, preventing yield across C-call boundaries.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::vm::callinfo::{LUA_MULTRET, TaintName};
+use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::closure::{Closure, RustClosure, Upvalue};
 use crate::vm::execute::{self, CallResult};
 use crate::vm::gc::arena::GcRef;

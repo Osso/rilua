@@ -410,7 +410,7 @@ fn issecurevariable(state: &mut LuaState) -> LuaResult<u32> {
                     .gc
                     .tables
                     .get(table_ref)
-                    .and_then(|t| t.get_slot_taint_str(&b).map(str::to_string))
+                    .and_then(|t| t.get_slot_taint_str(&b).map(ToString::to_string))
             })
         }
         Val::Num(n) => numeric_slot_index(n).and_then(|index| {
@@ -418,7 +418,7 @@ fn issecurevariable(state: &mut LuaState) -> LuaResult<u32> {
                 .gc
                 .tables
                 .get(table_ref)
-                .and_then(|t| t.get_slot_taint_int(index).map(str::to_string))
+                .and_then(|t| t.get_slot_taint_int(index).map(ToString::to_string))
         }),
         _ => None,
     };
