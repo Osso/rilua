@@ -21,7 +21,7 @@
 //! `n_ccalls == 0`, preventing yield across C-call boundaries.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::vm::callinfo::LUA_MULTRET;
+use crate::vm::callinfo::{LUA_MULTRET, TaintName};
 use crate::vm::closure::{Closure, RustClosure, Upvalue};
 use crate::vm::execute::{self, CallResult};
 use crate::vm::gc::arena::GcRef;
@@ -180,6 +180,14 @@ fn close_thread_upvalues(state: &mut LuaState) -> Vec<(GcRef<Upvalue>, usize)> {
     suspended
 }
 
+/// Gives the running native function the taint that a coroutine left.
+fn adopt_taint(state: &mut LuaState, taint: Option<TaintName>) {
+    let frame = &mut state.call_stack[state.ci];
+    if taint.is_some() && !frame.stamped {
+        frame.taint = taint;
+    }
+}
+
 /// Core resume logic shared by `coroutine.resume` and `coroutine.wrap`.
 ///
 /// Returns `Ok(results)` on success/yield, `Err(error_val)` on error.
@@ -228,8 +236,8 @@ pub(crate) fn auxresume(
     // Save the identity of the calling thread (for nested resume tracking).
     let saved_current_thread = state.current_thread;
 
-    // The body of a new coroutine starts with the taint of its first resumer,
-    // as a called function does. Later resumes leave the taint of its frames.
+    // The coroutine runs with the taint of the code that resumes it now, as a
+    // called function does. Its functions with a taint of their own keep it.
     let resumer_taint = crate::api::innermost_taint(state).cloned();
 
     // Save the resumer's state onto saved_threads so the GC can
@@ -247,9 +255,14 @@ pub(crate) fn auxresume(
     // Track which thread is active.
     state.current_thread = Some(co_ref);
 
+    for frame in &mut state.call_stack[..=state.ci] {
+        if !frame.stamped {
+            frame.taint.clone_from(&resumer_taint);
+        }
+    }
+
     // Transfer arguments to the coroutine's stack.
     if co_status == ThreadStatus::Initial {
-        state.call_stack[state.ci].set_taint(resumer_taint);
         // First resume: push args after the function (they become function args).
         for &val in args {
             state.push(val);
@@ -327,6 +340,10 @@ pub(crate) fn auxresume(
         })()
     };
 
+    // After a return, a yield or an error, the innermost frame has the taint
+    // that goes on to the resumer: the client restores no earlier one.
+    let taint_left = state.call_stack[state.ci].taint.clone();
+
     let context_ended = !matches!(exec_result, Err(LuaError::Yield(_)));
     state.pop_secret_resumer(context_ended);
 
@@ -352,6 +369,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
+            adopt_taint(state, taint_left);
             Ok(results)
         }
         Err(LuaError::Yield(n_results)) => {
@@ -373,6 +391,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Suspended, resumer);
             state.current_thread = saved_current_thread;
+            adopt_taint(state, taint_left);
             Ok(results)
         }
         Err(err) => {
@@ -393,6 +412,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
+            adopt_taint(state, taint_left);
             Err(error_val)
         }
     }

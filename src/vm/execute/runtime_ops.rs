@@ -477,10 +477,9 @@ fn resolve_taint_key(strings: &Arena<LuaString>, key: Val) -> ResolvedKey<'_> {
 /// WoW taint is not just write metadata: secure code that reads an insecure
 /// global becomes insecure along that execution path. This is the read-side
 /// counterpart to `propagate_slot_taint`. A tag also replaces a taint that the
-/// function has from its caller, but not one of its own.
+/// function has from its caller or from another tag, but not one of its own.
 pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val) {
-    let frame = &state.call_stack[state.ci];
-    if !state.taint_mode || (frame.taint.is_some() && !frame.taint_inherited) {
+    if !state.taint_mode || state.call_stack[state.ci].stamped {
         return;
     }
     if let Some(taint) = slot_tag(state, table_ref, key).cloned() {

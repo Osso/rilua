@@ -1134,7 +1134,7 @@ impl LuaState {
         // Pop the current CallInfo.
         let ci_func = self.call_stack[self.ci].func;
         let wanted = self.call_stack[self.ci].num_results;
-        self.pop_ci();
+        self.pop_returned_ci();
 
         // Restore caller's base.
         self.base = self.call_stack[self.ci].base;
@@ -1153,7 +1153,7 @@ impl LuaState {
     #[inline(always)]
     fn finish_rust_call_fast(&mut self, first_result: usize, wanted: i32) {
         let ci_func = self.call_stack[self.ci].func;
-        self.pop_ci();
+        self.pop_returned_ci();
         self.base = self.call_stack[self.ci].base;
         self.place_results(ci_func, first_result, wanted);
     }
@@ -2400,8 +2400,7 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                             // replaces, or its own.
                             state.call_stack[prev_ci].taint =
                                 state.call_stack[state.ci].taint.take();
-                            state.call_stack[prev_ci].taint_inherited =
-                                state.call_stack[state.ci].taint_inherited;
+                            state.call_stack[prev_ci].stamped = state.call_stack[state.ci].stamped;
                             state.transfer_tail_secret_context(prev_ci);
                             state.call_stack[prev_ci].tail_calls += 1;
 

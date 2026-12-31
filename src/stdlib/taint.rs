@@ -627,7 +627,7 @@ struct SecureRangeCaller {
     n_ccalls: u16,
     call_depth: u16,
     taint: Option<TaintName>,
-    taint_inherited: bool,
+    stamped: bool,
 }
 
 impl SecureRangeCaller {
@@ -640,7 +640,7 @@ impl SecureRangeCaller {
             n_ccalls: state.n_ccalls,
             call_depth: state.call_depth,
             taint: frame.taint.clone(),
-            taint_inherited: frame.taint_inherited,
+            stamped: frame.stamped,
         }
     }
 
@@ -659,7 +659,7 @@ impl SecureRangeCaller {
         state.top = self.call_base;
         if let Some(ci) = state.call_stack.get_mut(state.ci) {
             ci.taint = self.taint;
-            ci.taint_inherited = self.taint_inherited;
+            ci.stamped = self.stamped;
         }
     }
 }
@@ -1613,6 +1613,59 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_that_a_called_function_reads_stays_with_its_caller() {
+        run_taint_script(
+            r#"
+            shared, other = {}, {}
+            local function tag() shared.value = 1 end
+            debug.setobjecttaint(tag, "First")
+            tag()
+            tag = function() other.value = 1 end
+            debug.setobjecttaint(tag, "Second")
+            tag()
+            local t = {}
+            local function read(from) return from.value end
+            local function secure_caller()
+                read(shared)
+                t.first = true
+                pcall(read, other)
+                t.second = true
+            end
+            local function own_caller() read(shared); t.own = true end
+            debug.setobjecttaint(own_caller, "Addon")
+            own_caller()
+            assert(writer(t, "own") == "Addon", writer(t, "own"))
+            assert(issecure(), "a function with its own taint keeps it")
+            securecall(secure_caller)
+            assert(writer(t, "first") == "First", writer(t, "first"))
+            assert(writer(t, "second") == "Second", writer(t, "second"))
+            assert(issecure(), "securecall restores the caller")
+            read(shared)
+            assert(debug.getstacktaint() == "First")
+            "#,
+        );
+    }
+
+    #[test]
+    fn a_tag_that_one_chunk_reads_does_not_stay_with_the_host() {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            debug.settaintmode("rw")
+            shared = {}
+            function tag() shared.value = 1 end
+            debug.setobjecttaint(tag, "Addon")
+            tag()
+            local _ = shared.value
+            assert(not issecure())
+            "#,
+        )
+        .expect("first chunk failed");
+        lua.exec("assert(issecure(), 'the next chunk starts secure')")
+            .expect("second chunk failed");
+    }
+
+    #[test]
     fn a_tag_replaces_an_inherited_taint_but_not_the_stamp_of_the_function() {
         run_taint_script(
             r#"
@@ -1633,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn coroutine_keeps_the_taint_of_its_first_resumer() {
+    fn coroutine_runs_with_the_taint_of_its_present_resumer() {
         run_taint_script(
             r#"
             local t = {}
@@ -1644,11 +1697,25 @@ mod tests {
             assert(issecure(), "the resumer is unchanged")
             assert(writer(t, "first") == "Addon", writer(t, "first"))
             assert(coroutine.resume(tainted))
-            assert(writer(t, "second") == "Addon", writer(t, "second"))
+            assert(writer(t, "second") == "secure", writer(t, "second"))
             assert(coroutine.resume(secure))
             assert(writer(t, "first") == "secure", writer(t, "first"))
-            assert(coroutine.resume(secure))
-            assert(writer(t, "second") == "secure", writer(t, "second"))
+            run(coroutine.resume, secure)
+            assert(writer(t, "second") == "Addon", writer(t, "second"))
+
+            shared = {}
+            local function tag() shared.value = 1 end
+            debug.setobjecttaint(tag, "Other")
+            tag()
+            for _, stop in ipairs({ coroutine.yield, error, tostring }) do
+                local function resume_reader()
+                    local co = coroutine.create(function() local _ = shared.value; stop("end") end)
+                    coroutine.resume(co)
+                    return debug.getstacktaint()
+                end
+                assert(securecall(resume_reader) == "Other")
+            end
+            assert(issecure())
             "#,
         );
     }

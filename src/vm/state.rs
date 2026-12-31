@@ -1168,6 +1168,23 @@ impl LuaState {
         self.prune_secret_contexts();
     }
 
+    /// Pops the frame of a function that returned. The taint that it took from
+    /// a tagged slot stays with its caller. The host below the first function
+    /// of the main thread is no running code and takes none.
+    #[inline(always)]
+    pub(crate) fn pop_returned_ci(&mut self) {
+        let returned = self.ci;
+        if self.call_stack[returned].taint.is_some()
+            && (returned > 1 || self.current_thread.is_some())
+        {
+            let (callers, frames) = self.call_stack.split_at_mut(returned);
+            if let Some(caller) = callers.last_mut() {
+                frames[0].leave_to(caller);
+            }
+        }
+        self.pop_ci();
+    }
+
     /// Returns the number of arguments currently on the stack above `func`.
     ///
     /// Computed as `top - func - 1` (the function itself is not an argument).

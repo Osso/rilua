@@ -76,9 +76,10 @@ pub struct CallInfo {
     /// is the taint of the running code also for such a function.
     pub taint: Option<TaintName>,
 
-    /// Whether `taint` comes from the caller. A tagged slot that the function
-    /// reads replaces an inherited taint, but not a taint of its own.
-    pub taint_inherited: bool,
+    /// Whether the function has a taint of its own: its stamp, or the taint that
+    /// a host gave to its call. A tagged slot that the function reads replaces
+    /// any other taint, and only such another taint goes on to the caller.
+    pub stamped: bool,
 }
 
 impl CallInfo {
@@ -98,23 +99,32 @@ impl CallInfo {
             tail_calls: 0,
             is_lua: false,
             taint: None,
-            taint_inherited: false,
+            stamped: false,
         }
     }
 
-    /// Gives this frame a taint of its own; `None` makes it secure.
+    /// Replaces the taint of the running code; `None` makes it secure.
     #[inline]
     pub fn set_taint(&mut self, taint: Option<TaintName>) {
         self.taint = taint;
-        self.taint_inherited = false;
+        self.stamped = false;
     }
 
     /// Sets the taint of a frame that `caller` calls: the stamp of the
     /// function, or without one the taint of the caller.
     #[inline(always)]
     pub(crate) fn enter_from(&mut self, caller: &Self, stamp: Option<TaintName>) {
-        self.taint_inherited = stamp.is_none();
+        self.stamped = stamp.is_some();
         self.taint = stamp.or_else(|| caller.taint.clone());
+    }
+
+    /// Leaves the taint of a function that returned with its `caller`. A
+    /// function with a taint of its own on either side keeps the two apart.
+    #[inline(always)]
+    pub(crate) fn leave_to(&mut self, caller: &mut Self) {
+        if self.taint.is_some() && !self.stamped && !caller.stamped {
+            caller.taint = self.taint.take();
+        }
     }
 }
 
