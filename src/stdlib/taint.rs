@@ -359,9 +359,10 @@ fn setstacktaint(state: &mut LuaState) -> LuaResult<u32> {
     // across the call; rilua uses per-CI storage, so the equivalent
     // "persist past this call" behavior requires writing to the frame
     // that will keep executing after setstacktaint returns.
-    let target = state.ci.checked_sub(1).unwrap_or(state.ci);
-    if let Some(ci) = state.call_stack.get_mut(target) {
-        ci.set_taint(taint);
+    // Our own frame too: the caller takes the taint that this call leaves.
+    let target = state.ci.saturating_sub(1);
+    for frame in &mut state.call_stack[target..=state.ci] {
+        frame.set_taint(taint.clone());
     }
     Ok(0)
 }
@@ -732,8 +733,10 @@ mod tests {
     }
 
     fn sum_secure_range_callback(state: &mut LuaState) -> LuaResult<u32> {
-        if state.call_stack[state.ci].taint.is_some() {
-            return Err(runtime_error("secureexecuterange callback was tainted"));
+        if state.call_stack[state.ci].taint.as_deref() != Some("CallerAddon") {
+            return Err(runtime_error(
+                "secureexecuterange callback has not the taint of its caller",
+            ));
         }
 
         let value = state.stack_get(state.base + 1);
@@ -1057,7 +1060,7 @@ mod tests {
                 _pairsOk = iter == next and state == t and init == nil
             end
             debug.setobjecttaint(tainted, 'LeafCaller')
-            tainted()
+            securecallfunction(tainted)
             _afterSecure, _afterOrigin = issecure(), debug.getstacktaint()
             "#,
         )
@@ -1073,7 +1076,7 @@ mod tests {
         assert!(!secure);
         assert_eq!(origin, "LeafCaller");
         assert!(pairs_ok);
-        assert!(after_secure, "caller frame taint ends with the call");
+        assert!(after_secure, "taint ends with the secure call");
         assert_eq!(after_origin, None);
     }
 
@@ -1357,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn secureexecuterange_visits_entries_securely_and_continues_after_errors() {
+    fn secureexecuterange_visits_entries_with_the_callers_taint_and_continues_after_errors() {
         let mut state = new_state_with_taint_api();
         state.call_stack[state.ci].taint = Some("CallerAddon".into());
 
@@ -1547,7 +1550,7 @@ mod tests {
             entries = { "clean", "dirty", "clean" }
             local function taint_second() entries[2] = "dirty" end
             debug.setobjecttaint(taint_second, "Addon")
-            taint_second()
+            securecallfunction(taint_second)
             secureexecuterange(entries, note)
             local after = tostring((debug.getstacktaint()))
             local result = table.concat(seen, ",") .. ";" .. after

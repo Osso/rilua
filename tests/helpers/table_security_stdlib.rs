@@ -37,7 +37,7 @@ fn protected_tables_reject_tainted_stdlib_access() {
             function() table.foreachi(t, function() end) end,
         }
         for _, operation in ipairs(operations) do
-            local ok, message = pcall(call_tainted, operation)
+            local ok, message = securecallfunction(pcall, call_tainted, operation)
             assert(not ok and string.find(message, 'taint'), tostring(message))
         end
         assert(rawget(t, 1) == 3 and rawget(t, 'label') == 'private')
@@ -130,7 +130,7 @@ fn host_functions_using_handles_cannot_bypass_caller_security() {
         assert(host_read(t) == 42)
         for _, operation in ipairs({host_read, host_write, host_metatable}) do
             local function invoke() return operation(t) end
-            assert(not pcall(call_tainted, invoke))
+            assert(not securecallfunction(pcall, call_tainted, invoke))
         end
         assert(host_read(t) == 42)
     "#,

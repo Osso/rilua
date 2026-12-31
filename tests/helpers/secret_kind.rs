@@ -85,7 +85,7 @@ fn secret_kind_metadata_and_contents_are_opaque_to_tainted_callers() -> LuaResul
             assert(#contents == 2 and contents.missing == nil)
             return contents.new
         end
-        local output = addon()
+        local output = securecallfunction(addon)
         assert(secretunwrap(output) == 'new payload')
         assert(secretunwrap(contents.n) == 13)
         collectgarbage('collect')
