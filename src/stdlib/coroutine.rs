@@ -228,6 +228,10 @@ pub(crate) fn auxresume(
     // Save the identity of the calling thread (for nested resume tracking).
     let saved_current_thread = state.current_thread;
 
+    // The coroutine runs with the taint of the code that resumes it now, as a
+    // called function does. Its functions with a taint of their own keep it.
+    let resumer_taint = crate::api::innermost_taint(state).cloned();
+
     // Save the resumer's state onto saved_threads so the GC can
     // traverse it during coroutine execution. Without this, the
     // resumer's stack values (closures, strings, etc.) would be
@@ -242,6 +246,12 @@ pub(crate) fn auxresume(
 
     // Track which thread is active.
     state.current_thread = Some(co_ref);
+
+    for frame in &mut state.call_stack[..=state.ci] {
+        if !frame.stamped {
+            frame.taint.clone_from(&resumer_taint);
+        }
+    }
 
     // Transfer arguments to the coroutine's stack.
     if co_status == ThreadStatus::Initial {
@@ -322,6 +332,10 @@ pub(crate) fn auxresume(
         })()
     };
 
+    // After a return, a yield or an error, the innermost frame has the taint
+    // that goes on to the resumer: the client restores no earlier one.
+    let taint_left = state.call_stack[state.ci].taint.clone();
+
     let context_ended = !matches!(exec_result, Err(LuaError::Yield(_)));
     state.pop_secret_resumer(context_ended);
 
@@ -347,6 +361,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Ok(results)
         }
         Err(LuaError::Yield(n_results)) => {
@@ -368,6 +383,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Suspended, resumer);
             state.current_thread = saved_current_thread;
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Ok(results)
         }
         Err(err) => {
@@ -388,6 +404,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Err(error_val)
         }
     }

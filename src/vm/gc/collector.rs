@@ -1534,7 +1534,7 @@ impl LuaState {
         let base = self.top;
         self.push(gc_fn);
         self.push(Val::Userdata(ud_ref));
-        let result = self.call_function(base, 0);
+        let result = self.keep_taint(|state| state.call_function(base, 0));
         if result.is_err() {
             self.close_upvalues(saved_top);
             self.ci = saved_ci;

@@ -14,6 +14,7 @@ fn secret_access_preserves_public_callinfo_construction() -> LuaResult<()> {
         tail_calls: 0,
         is_lua: true,
         taint: None,
+        stamped: false,
     };
     state.push_ci(frame);
     revoke_secret_access(&mut state)?;

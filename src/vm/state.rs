@@ -37,7 +37,7 @@ pub use backed_store::BackedStoreHook;
 /// stays alive while the reporter runs, and the traversal continues afterwards.
 pub type CallbackErrorReporter = fn(&mut LuaState, Val);
 
-use super::callinfo::{CallInfo, LUA_MULTRET};
+use super::callinfo::{CallInfo, LUA_MULTRET, TaintName};
 use super::closure::{Closure, Upvalue};
 use super::gc::Color;
 use super::gc::arena::{Arena, GcRef};
@@ -679,7 +679,7 @@ pub(crate) struct ClosureTaintCacheEntry {
     pub stamps: GcRef<Table>,
     pub registry_version: u32,
     pub stamps_version: u32,
-    pub taint: Option<String>,
+    pub taint: Option<TaintName>,
 }
 
 /// Cached result of a table lookup through the string type metatable's
@@ -1173,6 +1173,44 @@ impl LuaState {
     pub fn pop_ci(&mut self) {
         self.ci = self.ci.saturating_sub(1);
         self.prune_secret_contexts();
+    }
+
+    /// Pops the frame of a function that returned. Its taint stays with its
+    /// caller. The host below the first function of the main thread is no
+    /// running code and takes none.
+    #[inline(always)]
+    pub(crate) fn pop_returned_ci(&mut self) {
+        let returned = self.ci;
+        if self.call_stack[returned].taint.is_some() && self.runs_code_at(returned - 1) {
+            let left = self.call_stack[returned].taint.take();
+            self.call_stack[returned - 1].adopt_taint(left);
+        }
+        self.pop_ci();
+    }
+
+    /// Frame 0 of the main thread is the host.
+    #[inline(always)]
+    fn runs_code_at(&self, depth: usize) -> bool {
+        depth > 0 || self.current_thread.is_some()
+    }
+
+    /// Before the frames of a failed function are dropped: gives the taint that it
+    /// left to the frame at `depth`, as a return does.
+    pub fn adopt_failed_taint(&mut self, depth: usize) {
+        if self.ci > depth && self.runs_code_at(depth) {
+            let left = self.call_stack[self.ci].taint.clone();
+            self.call_stack[depth].adopt_taint(left);
+        }
+    }
+
+    /// Runs a call that the VM starts by itself, as a finalizer. Its taint does
+    /// not stay with the function that runs at this moment.
+    pub(crate) fn keep_taint<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
+        let depth = self.ci;
+        let taint = self.call_stack[depth].taint.clone();
+        let result = call(self);
+        self.call_stack[depth].taint = taint;
+        result
     }
 
     /// Returns the number of arguments currently on the stack above `func`.

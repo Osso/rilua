@@ -371,6 +371,17 @@ impl fmt::Display for Val {
 // Number formatting: match PUC-Rio's "%.14g"
 // ---------------------------------------------------------------------------
 
+/// The clients' text for a NaN (Windows C runtime). `0/0` on x86 makes the
+/// default NaN, which has the sign bit. The texts are INFERRED (clean-room 420,
+/// section A 4).
+pub(crate) fn nan_text(n: f64) -> &'static str {
+    if n.is_sign_negative() {
+        "-nan(ind)"
+    } else {
+        "nan"
+    }
+}
+
 /// Format a number matching C's `"%.14g"` (PUC-Rio's `lua_number2str`).
 ///
 /// Rules:
@@ -380,7 +391,7 @@ impl fmt::Display for Val {
 /// 4. Strip trailing zeros and trailing decimal point.
 fn fmt_lua_number(f: &mut fmt::Formatter<'_>, n: f64) -> fmt::Result {
     if n.is_nan() {
-        return write!(f, "-nan");
+        return f.write_str(nan_text(n));
     }
     if n.is_infinite() {
         return if n.is_sign_positive() {
@@ -451,7 +462,7 @@ fn lua_integer_len(int: i64) -> usize {
 
 pub(crate) fn lua_number_string_len(n: f64) -> usize {
     if n.is_nan() {
-        return 4;
+        return nan_text(n).len();
     }
     if n.is_infinite() {
         return if n.is_sign_positive() { 3 } else { 4 };
@@ -467,7 +478,7 @@ pub(crate) fn lua_number_string_len(n: f64) -> usize {
 
 pub(crate) fn append_lua_number_bytes(buffer: &mut Vec<u8>, n: f64) {
     if n.is_nan() {
-        buffer.extend_from_slice(b"-nan");
+        buffer.extend_from_slice(nan_text(n).as_bytes());
         return;
     }
     if n.is_infinite() {
@@ -744,7 +755,11 @@ mod tests {
 
     #[test]
     fn display_nan() {
-        assert_eq!(format!("{}", Val::Num(f64::NAN)), "-nan");
+        assert_eq!(format!("{}", Val::Num(f64::NAN.copysign(1.0))), "nan");
+        assert_eq!(
+            format!("{}", Val::Num(f64::NAN.copysign(-1.0))),
+            "-nan(ind)"
+        );
     }
 
     #[test]

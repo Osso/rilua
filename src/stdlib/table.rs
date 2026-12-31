@@ -3,6 +3,7 @@
 //! Reference: `ltablib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::stdlib::{arg_error, type_error};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::metatable::{TMS, gettmbyobj, val_raw_equal};
@@ -29,23 +30,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn bad_argument(name: &str, n: usize, msg: &str) -> LuaError {
-    LuaError::Runtime(RuntimeError {
-        message: format!("bad argument #{n} to '{name}' ({msg})"),
-        level: 0,
-        traceback: vec![],
-    })
-}
-
-#[allow(dead_code)]
-fn check_args(name: &str, state: &LuaState, min: usize) -> LuaResult<()> {
-    if nargs(state) < min {
-        Err(bad_argument(name, min, "value expected"))
-    } else {
-        Ok(())
-    }
-}
-
 fn simple_error(msg: String) -> LuaError {
     LuaError::Runtime(RuntimeError {
         message: msg,
@@ -55,7 +39,7 @@ fn simple_error(msg: String) -> LuaError {
 }
 
 /// Validates that argument `n` (0-indexed) is a table and returns its `GcRef`.
-fn check_table(state: &LuaState, name: &str, n: usize) -> LuaResult<GcRef<Table>> {
+fn check_table(state: &LuaState, n: usize) -> LuaResult<GcRef<Table>> {
     match arg(state, n) {
         Val::Table(r) => {
             crate::table_security::check_table_access(
@@ -66,7 +50,7 @@ fn check_table(state: &LuaState, name: &str, n: usize) -> LuaResult<GcRef<Table>
             )?;
             Ok(r)
         }
-        _ => Err(bad_argument(name, n + 1, "table expected")),
+        _ => Err(type_error(state, n, "table")),
     }
 }
 
@@ -124,7 +108,9 @@ fn swap_sort_values(
         crate::table_security::TableAccess::IndexedAssignment,
     )?;
     if state.gc.tables.get(tref).is_some_and(Table::is_read_only) {
-        return Err(simple_error("attempt to modify a read-only table".into()));
+        return Err(simple_error(
+            "attempted to perform indexed assignment on a frozen table".into(),
+        ));
     }
     if left_idx == right_idx {
         return Ok(());
@@ -170,7 +156,7 @@ fn table_len(state: &LuaState, tref: GcRef<Table>) -> LuaResult<usize> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_getn(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "getn", 0)?;
+    let tref = check_table(state, 0)?;
     let n = table_len(state, tref)?;
     #[allow(clippy::cast_precision_loss)]
     state.stack_set(state.base, Val::Num(n as f64));
@@ -183,7 +169,7 @@ pub fn tab_getn(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_setn(state: &mut LuaState) -> LuaResult<u32> {
-    check_table(state, "setn", 0)?;
+    check_table(state, 0)?;
     Err(simple_error("'setn' is obsolete".into()))
 }
 
@@ -192,7 +178,7 @@ pub fn tab_setn(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_maxn(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "maxn", 0)?;
+    let tref = check_table(state, 0)?;
     let mut max = 0.0_f64;
 
     // Iterate all keys using raw next.
@@ -230,8 +216,6 @@ pub fn tab_maxn(state: &mut LuaState) -> LuaResult<u32> {
 
 #[allow(clippy::many_single_char_names)]
 pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "concat", 0)?;
-
     // sep (default "")
     let sep = match arg(state, 1) {
         Val::Nil => Vec::new(),
@@ -241,14 +225,16 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
             .get(r)
             .map_or_else(Vec::new, |s| s.data().to_vec()),
         Val::Num(n) => format!("{}", Val::Num(n)).into_bytes(),
-        _ => return Err(bad_argument("concat", 2, "string expected")),
+        _ => return Err(type_error(state, 1, "string")),
     };
+
+    let tref = check_table(state, 0)?;
 
     // i (default 1)
     let i = match arg(state, 2) {
         Val::Nil => 1_i64,
         Val::Num(n) => n as i64,
-        _ => return Err(bad_argument("concat", 3, "number expected")),
+        _ => return Err(type_error(state, 2, "number")),
     };
 
     // j (default #table)
@@ -259,7 +245,7 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
             len
         }
         Val::Num(n) => n as i64,
-        _ => return Err(bad_argument("concat", 4, "number expected")),
+        _ => return Err(type_error(state, 3, "number")),
     };
 
     let mut result: Vec<u8> = Vec::new();
@@ -283,7 +269,7 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             _ => {
-                return Err(bad_argument("concat", 1, "table contains non-strings"));
+                return Err(arg_error(state, 1, "table contains non-strings"));
             }
         }
         idx += 1;
@@ -300,7 +286,7 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_insert(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "insert", 0)?;
+    let tref = check_table(state, 0)?;
     #[allow(clippy::cast_possible_wrap)]
     let e = table_len(state, tref)? as i64 + 1; // first empty element
 
@@ -315,7 +301,7 @@ pub fn tab_insert(state: &mut LuaState) -> LuaResult<u32> {
             // table.insert(t, pos, value)
             let pos = match arg(state, 1) {
                 Val::Num(n) => n as i64,
-                _ => return Err(bad_argument("insert", 2, "number expected")),
+                _ => return Err(type_error(state, 1, "number")),
             };
             let value = arg(state, 2);
             let end = if pos > e { pos } else { e };
@@ -344,7 +330,7 @@ pub fn tab_insert(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_remove(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "remove", 0)?;
+    let tref = check_table(state, 0)?;
     #[allow(clippy::cast_possible_wrap)]
     let e = table_len(state, tref)? as i64;
 
@@ -356,7 +342,7 @@ pub fn tab_remove(state: &mut LuaState) -> LuaResult<u32> {
     let pos = match arg(state, 1) {
         Val::Nil => e,
         Val::Num(n) => n as i64,
-        _ => return Err(bad_argument("remove", 2, "number expected")),
+        _ => return Err(type_error(state, 1, "number")),
     };
 
     // Save the removed value.
@@ -384,9 +370,9 @@ pub fn tab_remove(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_foreach(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "foreach", 0)?;
+    let tref = check_table(state, 0)?;
     let func_val @ Val::Function(_) = arg(state, 1) else {
-        return Err(bad_argument("foreach", 2, "function expected"));
+        return Err(type_error(state, 1, "function"));
     };
 
     // Iterate all keys via raw next, rechecking after each user callback.
@@ -440,9 +426,9 @@ pub fn tab_foreach(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn tab_foreachi(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "foreachi", 0)?;
+    let tref = check_table(state, 0)?;
     let func_val @ Val::Function(_) = arg(state, 1) else {
-        return Err(bad_argument("foreachi", 2, "function expected"));
+        return Err(type_error(state, 1, "function"));
     };
 
     #[allow(clippy::cast_possible_wrap)]
@@ -485,7 +471,7 @@ pub fn tab_foreachi(state: &mut LuaState) -> LuaResult<u32> {
 /// Implements PUC-Rio's `sort` from `ltablib.c`: validates arguments,
 /// extracts the optional comparator, and delegates to `auxsort`.
 pub fn tab_sort(state: &mut LuaState) -> LuaResult<u32> {
-    let tref = check_table(state, "sort", 0)?;
+    let tref = check_table(state, 0)?;
     #[allow(clippy::cast_possible_wrap)]
     let n = table_len(state, tref)? as i64;
 
@@ -497,7 +483,7 @@ pub fn tab_sort(state: &mut LuaState) -> LuaResult<u32> {
             state.ensure_stack(4);
             SortComparator::Lua { func: v, call_base }
         }
-        _ => return Err(bad_argument("sort", 2, "function expected")),
+        _ => return Err(type_error(state, 1, "function")),
     };
 
     if n > 1 {

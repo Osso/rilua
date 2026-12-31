@@ -102,7 +102,7 @@ fn secret_format_inferred_tainted_operation_preserves_guards_and_stack_taint() {
             return result
         end
         debug.setobjecttaint(addon_format, 'FormatAddon')
-        Result = addon_format()
+        Result = securecallfunction(addon_format)
         assert(debug.getstacktaint() == nil)
         collectgarbage('collect')
     "#,

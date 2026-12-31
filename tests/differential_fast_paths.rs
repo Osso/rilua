@@ -83,14 +83,18 @@ fn substring_leaf_matches_native_values_and_errors() {
             {1234, '2', '3'}, {'abc', {}, 2}, {'abc', 1, {}}, {'abc'},
         }
         local function compare(case)
-            local fast_ok, fast = pcall(function() local v = leafsub(unpack(case)); return v end)
-            local slow_ok, slow = pcall(string.sub, unpack(case))
+            -- One call site for both: an error text names the function from the call.
+            local function call(sub)
+                return pcall(function() local v = sub(unpack(case)); return v end)
+            end
+            local fast_ok, fast = call(leafsub)
+            local slow_ok, slow = call(string.sub)
             assert(fast_ok == slow_ok)
             if fast_ok then
                 assert(fast == slow)
                 assert(({ [slow] = true })[fast])
             else
-                assert(fast:match('bad argument.*') == slow:match('bad argument.*'))
+                assert(fast == slow, fast .. ' / ' .. slow)
             end
         end
         for _, case in ipairs(cases) do compare(case) end

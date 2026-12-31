@@ -81,7 +81,7 @@ fn host_secret_number_and_string_preserve_taint_and_payload_guards() {
     lua.exec(
         r#"
         assert(wrap_host_secret_number == nil and wrap_host_secret_string == nil)
-        local number, text = call_tainted(function()
+        local number, text = securecallfunction(call_tainted, function()
             assert(debug.getstacktaint() == 'TestAddon')
             local number = host_number()
             assert(debug.getstacktaint() == 'TestAddon')
@@ -125,7 +125,7 @@ fn host_secret_booleans_keep_taint_and_secure_boolean_control_flow() {
         assert(issecretvalue(yes) and issecretvalue(no))
         assert(type(yes) == 'userdata' and type(no) == 'userdata')
         assert(secretunwrap(yes) == true and secretunwrap(no) == false)
-        local fromTainted = call_tainted(function()
+        local fromTainted = securecallfunction(call_tainted, function()
             assert(debug.getstacktaint() == 'TestAddon')
             local value = host_false()
             assert(debug.getstacktaint() == 'TestAddon')
@@ -205,7 +205,7 @@ fn tainted_closure_cannot_order_secret_numbers_even_through_secure_call() {
         }
         for _, operation in ipairs(operations) do
             debug.setobjecttaint(operation, 'TestAddon')
-            local ok, message = pcall(securecallfunction, operation)
+            local ok, message = securecallfunction(pcall, operation)
             assert(not ok and string.find(message, "a secret number value", 1, true)
                 and string.find(message, "execution tainted by 'TestAddon'", 1, true), tostring(message))
         end
@@ -220,7 +220,7 @@ fn tainted_secretwrap_returns_secret_values_without_changing_taint() {
     host_bool_lua()
         .exec(
             r#"
-        local number, text = call_tainted(function()
+        local number, text = securecallfunction(call_tainted, function()
             local a, b = secretwrap(3, 'payload')
             assert(issecretvalue(a) and issecretvalue(b))
             assert(debug.getstacktaint() == 'TestAddon')
@@ -238,7 +238,7 @@ fn tainted_code_cannot_inspect_secret_booleans_even_by_alias_identity() {
         .exec(
             r#"
         local yes, no = host_true(), host_false()
-        local unwrapped, unwrapError = pcall(call_tainted, function() return secretunwrap(no) end)
+        local unwrapped, unwrapError = securecallfunction(pcall, call_tainted, function() return secretunwrap(no) end)
         assert(not unwrapped and string.find(unwrapError, 'untainted caller', 1, true), tostring(unwrapError))
         local operations = {
             function() if no then return 1 end end,
@@ -258,10 +258,10 @@ fn tainted_code_cannot_inspect_secret_booleans_even_by_alias_identity() {
             function() return assert(yes) end,
         }
         for _, operation in ipairs(operations) do
-            local ok, message = pcall(call_tainted, operation)
+            local ok, message = securecallfunction(pcall, call_tainted, operation)
             assert(not ok and string.find(message, 'a secret boolean value', 1, true), tostring(message))
         end
-        local wrapped = call_tainted(function() return secretwrap(false) end)
+        local wrapped = securecallfunction(call_tainted, function() return secretwrap(false) end)
         assert(issecretvalue(wrapped))
         assert(secretunwrap(no) == false and secretunwrap(yes) == true)
     "#,
@@ -282,18 +282,18 @@ fn secret_boolean_comparator_results_and_ordinals_enforce_caller_security() {
         setmetatable(second, getmetatable(first))
         assert(not (first < second) and first == second)
         assert(not host_api_less(first, second) and host_api_equal(first, second))
-        assert(not pcall(call_tainted, function() return first < second end))
-        assert(not pcall(call_tainted, function() return first == second end))
-        assert(not pcall(call_tainted, function() return host_api_less(first, second) end))
-        assert(not pcall(call_tainted, function() return host_api_equal(first, second) end))
-        assert(not pcall(call_tainted, function() return secretFalse < secretTrue end))
+        assert(not securecallfunction(pcall, call_tainted, function() return first < second end))
+        assert(not securecallfunction(pcall, call_tainted, function() return first == second end))
+        assert(not securecallfunction(pcall, call_tainted, function() return host_api_less(first, second) end))
+        assert(not securecallfunction(pcall, call_tainted, function() return host_api_equal(first, second) end))
+        assert(not securecallfunction(pcall, call_tainted, function() return secretFalse < secretTrue end))
         assert(not pcall(function() return secretFalse < secretTrue end))
         assert(not pcall(function() return secretFalse <= secretTrue end))
         assert(not pcall(host_api_less, secretFalse, secretTrue))
         local values = {2, 1}
         table.sort(values, function() return host_false() end)
         assert(values[1] == 2 and values[2] == 1)
-        assert(not pcall(call_tainted, function()
+        assert(not securecallfunction(pcall, call_tainted, function()
             table.sort({2, 1}, function() return host_false() end)
         end))
         local left, right = {key=2}, {key=1}
@@ -305,7 +305,7 @@ fn secret_boolean_comparator_results_and_ordinals_enforce_caller_security() {
         local ordered = {left, right}
         table.sort(ordered)
         assert(ordered[1] == right and ordered[2] == left)
-        assert(not pcall(call_tainted, function() table.sort({left, right}) end))
+        assert(not securecallfunction(pcall, call_tainted, function() table.sort({left, right}) end))
     "#,
         )
         .unwrap();
@@ -318,14 +318,14 @@ fn secret_boolean_stdlib_truth_checks_guard_tainted_callers() {
             r#"
         assert(string.find('a+b', 'a.b', 1, host_false()) == 1)
         assert(string.find('a.b', 'a.b', 1, host_true()) == 1)
-        assert(not pcall(call_tainted, function()
+        assert(not securecallfunction(pcall, call_tainted, function()
             return string.find('a+b', 'a.b', 1, host_false())
         end))
         package.loaded['host-secret-false'] = host_false()
         package.preload['host-secret-false'] = function() return 'loaded' end
         assert(require('host-secret-false') == 'loaded')
         package.loaded['host-secret-false'] = host_false()
-        assert(not pcall(call_tainted, function() return require('host-secret-false') end))
+        assert(not securecallfunction(pcall, call_tainted, function() return require('host-secret-false') end))
         assert(({} or false) ~= false)
         local opaque = secretwrap('opaque')
         assert(opaque and opaque == opaque and opaque ~= 'opaque')
@@ -372,7 +372,7 @@ fn secret_nil_equality_and_table_reads_reject_tainted_callers() {
         }
         for _, operation in ipairs(operations) do
             debug.setobjecttaint(operation, 'TestAddon')
-            local ok, message = pcall(securecallfunction, operation)
+            local ok, message = securecallfunction(pcall, operation)
             assert(not ok and string.find(message, "value, while execution tainted by 'TestAddon')", 1, true), tostring(message))
         end
     "#,
@@ -453,7 +453,7 @@ fn table_security_core_rejects_tainted_and_secret_key_access_cumulatively() {
     set_table_security(state, table, 0).unwrap();
     assert!(check_table_access(state, table, Some(Val::Num(17.0)), TableAccess::Index).is_ok());
     assert!(check_table_access(state, table, Some(secret), TableAccess::Index).is_err());
-    state.call_stack[0].taint = Some("UntrustedAddon".to_owned());
+    state.call_stack[0].taint = Some("UntrustedAddon".into());
     assert!(check_table_access(state, table, None, TableAccess::Index).is_err());
     assert!(set_table_security(state, table, 0).is_ok());
     assert!(wrap_secret(state, Val::Num(2.0)).is_ok());
@@ -500,7 +500,7 @@ fn table_security_flags_do_not_survive_collected_table_slot_reuse() {
         .unwrap();
     assert!(lua.state().gc.tables.get(table).is_none());
     let replacement = lua.state_mut().gc.alloc_table(Table::with_sizes(1, 0));
-    lua.state_mut().call_stack[0].taint = Some("Addon".to_owned());
+    lua.state_mut().call_stack[0].taint = Some("Addon".into());
     assert!(
         check_table_access(
             lua.state(),
@@ -557,7 +557,7 @@ fn table_security_reused_arena_slots_drop_restrictions_and_secret_payload() {
     assert_ne!(table.generation(), replacement.generation());
     assert_eq!(secret.index(), userdata.index());
     assert_ne!(secret.generation(), userdata.generation());
-    state.call_stack[0].taint = Some("Addon".to_owned());
+    state.call_stack[0].taint = Some("Addon".into());
     assert!(check_table_access(state, replacement, None, TableAccess::Index).is_ok());
     assert!(!rilua::table_security::is_secret_value(
         state,

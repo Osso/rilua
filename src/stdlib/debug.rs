@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::stdlib::{arg_error, type_error};
 use crate::vm::callinfo::CallInfo;
 use crate::vm::closure::Closure;
 use crate::vm::debug_info;
@@ -38,14 +39,6 @@ fn arg(state: &LuaState, n: usize) -> Val {
     }
 }
 
-fn bad_argument(name: &str, n: usize, msg: &str) -> LuaError {
-    LuaError::Runtime(RuntimeError {
-        message: format!("bad argument #{n} to '{name}' ({msg})"),
-        level: 0,
-        traceback: vec![],
-    })
-}
-
 fn simple_error(msg: String) -> LuaError {
     LuaError::Runtime(RuntimeError {
         message: msg,
@@ -54,7 +47,7 @@ fn simple_error(msg: String) -> LuaError {
     })
 }
 
-fn check_number(state: &LuaState, name: &str, n: usize) -> LuaResult<f64> {
+fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
     match arg(state, n) {
         Val::Num(v) => Ok(v),
         Val::Str(r) => {
@@ -63,13 +56,13 @@ fn check_number(state: &LuaState, name: &str, n: usize) -> LuaResult<f64> {
                 .string_arena
                 .get(r)
                 .map(|s| s.data().to_vec())
-                .ok_or_else(|| bad_argument(name, n + 1, "number expected"))?;
+                .ok_or_else(|| type_error(state, n, "number"))?;
             let text = String::from_utf8_lossy(&s);
             text.trim()
                 .parse::<f64>()
-                .map_err(|_| bad_argument(name, n + 1, "number expected"))
+                .map_err(|_| type_error(state, n, "number"))
         }
-        _ => Err(bad_argument(name, n + 1, "number expected")),
+        _ => Err(type_error(state, n, "number")),
     }
 }
 
@@ -567,7 +560,7 @@ pub fn db_getregistry(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_getmetatable(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(bad_argument("getmetatable", 1, "value expected"));
+        return Err(arg_error(state, 1, "value expected"));
     }
     let val = arg(state, 0);
     if let Val::Table(table_ref) = val {
@@ -603,7 +596,7 @@ pub fn db_getmetatable(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 2 {
-        return Err(bad_argument("setmetatable", 2, "nil or table expected"));
+        return Err(arg_error(state, 2, "nil or table expected"));
     }
     let obj = arg(state, 0);
     let mt_val = arg(state, 1);
@@ -619,7 +612,7 @@ pub fn db_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
     let mt_ref = match mt_val {
         Val::Nil => None,
         Val::Table(r) => Some(r),
-        _ => return Err(bad_argument("setmetatable", 2, "nil or table expected")),
+        _ => return Err(arg_error(state, 2, "nil or table expected")),
     };
 
     match obj {
@@ -658,7 +651,7 @@ pub fn db_setmetatable(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_getfenv(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 1 {
-        return Err(bad_argument("getfenv", 1, "value expected"));
+        return Err(arg_error(state, 1, "value expected"));
     }
     let val = arg(state, 0);
     let env = match val {
@@ -694,11 +687,11 @@ pub fn db_getfenv(state: &mut LuaState) -> LuaResult<u32> {
 
 pub fn db_setfenv(state: &mut LuaState) -> LuaResult<u32> {
     if nargs(state) < 2 {
-        return Err(bad_argument("setfenv", 2, "table expected"));
+        return Err(type_error(state, 1, "table"));
     }
     let obj = arg(state, 0);
     let Val::Table(new_env) = arg(state, 1) else {
-        return Err(bad_argument("setfenv", 2, "table expected"));
+        return Err(type_error(state, 1, "table"));
     };
 
     match obj {
@@ -904,8 +897,8 @@ pub fn db_getinfo(state: &mut LuaState) -> LuaResult<u32> {
         }
         Val::Function(r) => (None, Some(r), false),
         _ => {
-            return Err(bad_argument(
-                "getinfo",
+            return Err(arg_error(
+                state,
                 func_arg_idx + 1,
                 "function or level expected",
             ));
@@ -1154,8 +1147,8 @@ fn set_table_val(
 pub fn db_getlocal(state: &mut LuaState) -> LuaResult<u32> {
     let arg_offset = get_thread_offset(state);
 
-    let level = check_number(state, "getlocal", arg_offset)? as usize;
-    let local_idx = check_number(state, "getlocal", arg_offset + 1)? as usize;
+    let level = check_number(state, arg_offset)? as usize;
+    let local_idx = check_number(state, arg_offset + 1)? as usize;
 
     // Determine which thread to inspect.
     let co_ref = if arg_offset == 1 {
@@ -1283,8 +1276,8 @@ pub fn db_getlocal(state: &mut LuaState) -> LuaResult<u32> {
 pub fn db_setlocal(state: &mut LuaState) -> LuaResult<u32> {
     let arg_offset = get_thread_offset(state);
 
-    let level = check_number(state, "setlocal", arg_offset)? as usize;
-    let local_idx = check_number(state, "setlocal", arg_offset + 1)? as usize;
+    let level = check_number(state, arg_offset)? as usize;
+    let local_idx = check_number(state, arg_offset + 1)? as usize;
     let new_val = arg(state, arg_offset + 2);
 
     // Determine which thread to inspect.
@@ -1407,10 +1400,10 @@ pub fn db_setlocal(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
+    let n = check_number(state, 1)? as usize;
     let Val::Function(cl_ref) = arg(state, 0) else {
-        return Err(bad_argument("getupvalue", 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     };
-    let n = check_number(state, "getupvalue", 1)? as usize;
 
     let cl = state
         .gc
@@ -1450,10 +1443,10 @@ pub fn db_getupvalue(state: &mut LuaState) -> LuaResult<u32> {
 // ---------------------------------------------------------------------------
 
 pub fn db_setupvalue(state: &mut LuaState) -> LuaResult<u32> {
+    let n = check_number(state, 1)? as usize;
     let Val::Function(cl_ref) = arg(state, 0) else {
-        return Err(bad_argument("setupvalue", 1, "function expected"));
+        return Err(type_error(state, 0, "function"));
     };
-    let n = check_number(state, "setupvalue", 1)? as usize;
     let new_val = arg(state, 2);
 
     let is_lua = state.gc.closures.get(cl_ref).is_some_and(Closure::is_lua);
@@ -1579,7 +1572,7 @@ pub fn db_sethook(state: &mut LuaState) -> LuaResult<u32> {
             .string_arena
             .get(r)
             .map_or_else(<&[u8]>::default, crate::vm::string::LuaString::data),
-        _ => return Err(bad_argument("sethook", arg_offset + 2, "string expected")),
+        _ => return Err(type_error(state, arg_offset + 1, "string")),
     };
 
     // Parse optional count.
@@ -1595,7 +1588,7 @@ pub fn db_sethook(state: &mut LuaState) -> LuaResult<u32> {
 
     // Validate that hook is a function.
     if !matches!(hook_arg, Val::Function(_)) {
-        return Err(bad_argument("sethook", arg_offset + 1, "function expected"));
+        return Err(type_error(state, arg_offset, "function"));
     }
 
     let mask = parse_hook_mask(mask_bytes, count);

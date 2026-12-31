@@ -36,7 +36,7 @@ fn host_secret_transform_preserves_opaque_bytes_taint_and_gc() -> LuaResult<()> 
             assert(not pcall(secretunwrap, input))
             return output
         end
-        output = addon()
+        output = securecallfunction(addon)
         input = nil
         collectgarbage('collect')
         assert(issecretvalue(output))
