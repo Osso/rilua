@@ -34,7 +34,7 @@ pub use environment_transfer::EnvironmentTransferHook;
 /// stays alive while the reporter runs, and the traversal continues afterwards.
 pub type CallbackErrorReporter = fn(&mut LuaState, Val);
 
-use super::callinfo::{CallInfo, LUA_MULTRET};
+use super::callinfo::{CallInfo, LUA_MULTRET, TaintName};
 use super::closure::{Closure, Upvalue};
 use super::gc::Color;
 use super::gc::arena::{Arena, GcRef};
@@ -676,7 +676,7 @@ pub(crate) struct ClosureTaintCacheEntry {
     pub stamps: GcRef<Table>,
     pub registry_version: u32,
     pub stamps_version: u32,
-    pub taint: Option<String>,
+    pub taint: Option<TaintName>,
 }
 
 /// Cached result of a table lookup through the string type metatable's

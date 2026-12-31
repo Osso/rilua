@@ -453,7 +453,7 @@ fn table_security_core_rejects_tainted_and_secret_key_access_cumulatively() {
     set_table_security(state, table, 0).unwrap();
     assert!(check_table_access(state, table, Some(Val::Num(17.0)), TableAccess::Index).is_ok());
     assert!(check_table_access(state, table, Some(secret), TableAccess::Index).is_err());
-    state.call_stack[0].taint = Some("UntrustedAddon".to_owned());
+    state.call_stack[0].taint = Some("UntrustedAddon".into());
     assert!(check_table_access(state, table, None, TableAccess::Index).is_err());
     assert!(set_table_security(state, table, 0).is_ok());
     assert!(wrap_secret(state, Val::Num(2.0)).is_ok());
@@ -500,7 +500,7 @@ fn table_security_flags_do_not_survive_collected_table_slot_reuse() {
         .unwrap();
     assert!(lua.state().gc.tables.get(table).is_none());
     let replacement = lua.state_mut().gc.alloc_table(Table::with_sizes(1, 0));
-    lua.state_mut().call_stack[0].taint = Some("Addon".to_owned());
+    lua.state_mut().call_stack[0].taint = Some("Addon".into());
     assert!(
         check_table_access(
             lua.state(),
@@ -557,7 +557,7 @@ fn table_security_reused_arena_slots_drop_restrictions_and_secret_payload() {
     assert_ne!(table.generation(), replacement.generation());
     assert_eq!(secret.index(), userdata.index());
     assert_ne!(secret.generation(), userdata.generation());
-    state.call_stack[0].taint = Some("Addon".to_owned());
+    state.call_stack[0].taint = Some("Addon".into());
     assert!(check_table_access(state, replacement, None, TableAccess::Index).is_ok());
     assert!(!rilua::table_security::is_secret_value(
         state,

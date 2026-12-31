@@ -228,6 +228,10 @@ pub(crate) fn auxresume(
     // Save the identity of the calling thread (for nested resume tracking).
     let saved_current_thread = state.current_thread;
 
+    // The body of a new coroutine starts with the taint of its first resumer,
+    // as a called function does. Later resumes leave the taint of its frames.
+    let resumer_taint = crate::api::innermost_taint(state).cloned();
+
     // Save the resumer's state onto saved_threads so the GC can
     // traverse it during coroutine execution. Without this, the
     // resumer's stack values (closures, strings, etc.) would be
@@ -245,6 +249,7 @@ pub(crate) fn auxresume(
 
     // Transfer arguments to the coroutine's stack.
     if co_status == ThreadStatus::Initial {
+        state.call_stack[state.ci].set_taint(resumer_taint);
         // First resume: push args after the function (they become function args).
         for &val in args {
             state.push(val);

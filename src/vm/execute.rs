@@ -20,7 +20,7 @@ use self::runtime_ops::{
     val_less_than, vm_concat, vm_gettable, vm_settable,
 };
 pub(crate) use self::runtime_ops::{l_strcmp, propagate_caller_slot_taint, settle_slot_taint};
-use super::callinfo::{CallInfo, LUA_MULTRET};
+use super::callinfo::{CallInfo, LUA_MULTRET, TaintName};
 use super::closure::{Closure, LuaClosure, Upvalue};
 use super::debug_info;
 use super::gc::arena::GcRef;
@@ -644,7 +644,7 @@ impl LuaState {
         &mut self,
         func_idx: usize,
         num_results: i32,
-        taint: Option<String>,
+        taint: Option<TaintName>,
     ) -> LuaResult<()> {
         self.n_ccalls += 1;
         self.call_depth += 1;
@@ -726,19 +726,19 @@ impl LuaState {
             Some(Closure::Rust(rust)) => (rust.func, rust.leaf),
             _ => return Ok(FastRustCall::NotHandled),
         };
-        let closure_taint = if crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref) {
+        let stamp = if crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref) {
             None
         } else {
             crate::stdlib::taint::closure_taint_loaded(self, closure_ref)
         };
-        if leaf && self.allows_leaf_call() && closure_taint.is_none() {
+        if leaf && self.allows_leaf_call() && stamp.is_none() {
             return Ok(if self.call_leaf_rust(func_idx, func, num_results)? {
                 FastRustCall::Handled
             } else {
                 FastRustCall::NotHandled
             });
         }
-        self.call_framed_rust(func_idx, func, num_results, closure_taint)?;
+        self.call_framed_rust(func_idx, func, num_results, stamp)?;
         Ok(FastRustCall::Handled)
     }
 
@@ -846,7 +846,8 @@ impl LuaState {
     fn push_leaf_error_frame(&mut self, func_idx: usize, num_results: i32) {
         let ci_top = self.top + LUA_MINSTACK;
         self.ensure_stack_len(ci_top);
-        let ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
+        let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
+        ci.enter_from(&self.call_stack[self.ci], None);
         self.push_ci(ci);
         self.base = func_idx + 1;
     }
@@ -873,12 +874,12 @@ impl LuaState {
         func_idx: usize,
         func: crate::vm::closure::RustFn,
         num_results: i32,
-        closure_taint: Option<String>,
+        stamp: Option<TaintName>,
     ) -> LuaResult<bool> {
         self.ensure_stack_len(self.top + LUA_MINSTACK);
         let ci_top = self.top + LUA_MINSTACK;
         let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
-        ci.taint = closure_taint;
+        ci.enter_from(&self.call_stack[self.ci], stamp);
         self.push_ci(ci);
         self.base = func_idx + 1;
         let n_results = func(self)?;
@@ -911,7 +912,7 @@ impl LuaState {
         &mut self,
         func_idx: usize,
         num_results: i32,
-        taint_override: Option<Option<String>>,
+        taint_override: Option<Option<TaintName>>,
     ) -> LuaResult<CallResult> {
         // Check total call depth (Lua + Rust). Matches PUC-Rio's `growCI`:
         // - At MAXCALLS (20,000): throw recoverable "stack overflow"
@@ -1003,7 +1004,7 @@ impl LuaState {
         let saved_pc = self.call_stack[self.ci].saved_pc;
         let _ = saved_pc; // used for restoration in poscall
 
-        let closure_taint = match taint_override {
+        let stamp = match taint_override {
             Some(taint) => taint,
             None => {
                 if crate::stdlib::taint::closure_taint_cached_clean(self, closure_ref) {
@@ -1054,7 +1055,7 @@ impl LuaState {
                 // Push new CallInfo.
                 let mut ci = CallInfo::new(func_idx, new_base, ci_top, num_results);
                 ci.is_lua = true;
-                ci.taint = closure_taint;
+                ci.enter_from(&self.call_stack[self.ci], stamp);
                 self.push_ci(ci);
                 self.base = new_base;
 
@@ -1077,7 +1078,7 @@ impl LuaState {
 
                 let ci_top = self.top + LUA_MINSTACK;
                 let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
-                ci.taint = closure_taint;
+                ci.enter_from(&self.call_stack[self.ci], stamp);
                 self.push_ci(ci);
                 self.base = func_idx + 1;
 
@@ -2395,10 +2396,12 @@ fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
                             // Update saved_pc from the new frame.
                             state.call_stack[prev_ci].saved_pc =
                                 state.call_stack[state.ci].saved_pc;
-                            state.call_stack[prev_ci].taint = state.call_stack[state.ci]
-                                .taint
-                                .clone()
-                                .or_else(|| state.call_stack[prev_ci].taint.clone());
+                            // The new frame already has the taint of the frame it
+                            // replaces, or its own.
+                            state.call_stack[prev_ci].taint =
+                                state.call_stack[state.ci].taint.take();
+                            state.call_stack[prev_ci].taint_inherited =
+                                state.call_stack[state.ci].taint_inherited;
                             state.transfer_tail_secret_context(prev_ci);
                             state.call_stack[prev_ci].tail_calls += 1;
 

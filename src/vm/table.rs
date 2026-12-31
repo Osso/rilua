@@ -20,6 +20,7 @@
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
 
+use super::callinfo::TaintName;
 use super::gc::arena::{Arena, GcRef};
 use super::gc::trace::Trace;
 use super::string::LuaString;
@@ -188,8 +189,8 @@ pub struct Table {
 /// borrowed string needs no allocation.
 #[derive(Default)]
 struct SlotTaints {
-    strs: std::collections::HashMap<Vec<u8>, String>,
-    ints: std::collections::HashMap<i64, String>,
+    strs: std::collections::HashMap<Vec<u8>, TaintName>,
+    ints: std::collections::HashMap<i64, TaintName>,
 }
 
 impl Table {
@@ -320,7 +321,6 @@ impl Table {
         self.backing = backing;
     }
 
-    /// Get the taint tag for a string key, if any.
     /// Returns whether any key in this table carries taint metadata.
     #[inline]
     pub fn has_slot_taint(&self) -> bool {
@@ -329,25 +329,31 @@ impl Table {
             .is_some_and(|tags| !tags.strs.is_empty() || !tags.ints.is_empty())
     }
 
-    pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&str> {
-        self.slot_taint.as_ref()?.strs.get(key).map(String::as_str)
+    /// Get the taint tag for a string key, if any.
+    pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&TaintName> {
+        self.slot_taint.as_ref()?.strs.get(key)
     }
 
     /// Get the taint tag for an integer key, if any.
-    pub fn get_slot_taint_int(&self, key: i64) -> Option<&str> {
-        self.slot_taint.as_ref()?.ints.get(&key).map(String::as_str)
+    pub fn get_slot_taint_int(&self, key: i64) -> Option<&TaintName> {
+        self.slot_taint.as_ref()?.ints.get(&key)
     }
 
     /// Set the taint tag for a string key.
-    pub fn set_slot_taint_str(&mut self, key: &[u8], taint: &str) {
+    pub fn set_slot_taint_str(&mut self, key: &[u8], taint: impl Into<TaintName>) {
         let tags = self.slot_taint.get_or_insert_default();
-        tags.strs.insert(key.to_vec(), taint.to_string());
+        // A repeated store must not copy the key.
+        if let Some(tag) = tags.strs.get_mut(key) {
+            *tag = taint.into();
+        } else {
+            tags.strs.insert(key.to_vec(), taint.into());
+        }
     }
 
     /// Set the taint tag for an integer key.
-    pub fn set_slot_taint_int(&mut self, key: i64, taint: &str) {
+    pub fn set_slot_taint_int(&mut self, key: i64, taint: impl Into<TaintName>) {
         let tags = self.slot_taint.get_or_insert_default();
-        tags.ints.insert(key, taint.to_string());
+        tags.ints.insert(key, taint.into());
     }
 
     /// Clear the taint tag for a string key (mark as secure).

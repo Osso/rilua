@@ -38,7 +38,7 @@ fn secret_payload_kind_covers_tags_and_contents_flag_without_unwrap() -> LuaResu
     assert!(!is_secret_table(&state, Val::Table(table)));
     set_table_security(&mut state, table, 2)?;
     assert!(is_secret_table(&state, Val::Table(table)));
-    state.call_stack[0].taint = Some("Addon".to_owned());
+    state.call_stack[0].taint = Some("Addon".into());
     assert!(is_secret_table(&state, Val::Table(table)));
     assert!(set_table_security(&mut state, table, 2).is_ok());
     Ok(())
@@ -120,7 +120,9 @@ enum InspectedNumberSelector {
     Fixture,
 }
 
-fn snapshot_number_inspector_taints(state: &LuaState) -> Vec<Option<String>> {
+fn snapshot_number_inspector_taints(
+    state: &LuaState,
+) -> Vec<Option<crate::vm::callinfo::TaintName>> {
     state.call_stack[..=state.ci]
         .iter()
         .map(|frame| frame.taint.clone())

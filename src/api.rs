@@ -7,6 +7,7 @@ use std::any::Any;
 use crate::conversion::{FromLua, IntoLua};
 use crate::error::{LuaError, LuaResult, RuntimeError};
 use crate::handles::{AnyUserData, Function, Table};
+use crate::vm::callinfo::TaintName;
 use crate::vm::closure::{Closure, LuaClosure, RustClosure, RustFn};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::proto::ProtoRef;
@@ -392,9 +393,9 @@ pub fn state_get_fenv(state: &LuaState, func: &Function) -> LuaResult<Table> {
 /// portion of the call stack (`0..=state.ci`): returns `false` if any
 /// frame on the way down carries an addon taint tag. This matches
 /// PUC-Rio / Elune semantics where a tainted caller makes every callee
-/// insecure, even when the callee's own CallInfo hasn't been stamped —
-/// rilua doesn't auto-propagate taint through `CallInfo::new`, so
-/// checking just `ci` would miss tainted ancestors.
+/// insecure. A callee takes the taint of its caller, but a host can clear
+/// the taint of one frame, so checking just `ci` could miss a tainted
+/// ancestor.
 ///
 /// Useful for gating "protected" operations (frame attribute writes,
 /// SecureHandler dispatch) from Rust handlers without round-tripping
@@ -414,12 +415,17 @@ pub fn state_is_secure(state: &LuaState) -> bool {
 /// The taint origin native taint clauses report: the innermost taint on the
 /// live stack, as `debug.getstacktaint()` returns it. `None` when secure.
 pub fn stack_taint_origin(state: &LuaState) -> Option<&str> {
+    innermost_taint(state).map(|name| &**name)
+}
+
+/// `stack_taint_origin` as the shared name, for a host that passes it on.
+pub fn innermost_taint(state: &LuaState) -> Option<&TaintName> {
     state
         .call_stack
         .iter()
         .take(state.ci + 1)
         .rev()
-        .find_map(|frame| frame.taint.as_deref())
+        .find_map(|frame| frame.taint.as_ref())
 }
 
 /// `rawset` for a host native: the same checks, and the slot taint of the caller.

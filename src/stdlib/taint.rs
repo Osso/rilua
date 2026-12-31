@@ -4,7 +4,7 @@
 //! per-table-slot taint metadata, and the debug/security API functions.
 
 use crate::error::{LuaResult, runtime_error};
-use crate::vm::callinfo::LUA_MULTRET;
+use crate::vm::callinfo::{LUA_MULTRET, TaintName};
 use crate::vm::closure::{Closure, RustClosure};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::{ClosureTaintCacheEntry, LuaState};
@@ -38,16 +38,17 @@ fn ensure_runtime_tables(state: &LuaState) -> LuaResult<()> {
     Ok(())
 }
 
-fn decode_taint_name(state: &LuaState, value: Val) -> Option<String> {
+/// The name in a Lua string. The running code mostly has the same taint: share
+/// its text then.
+fn decode_taint_name(state: &LuaState, value: Val) -> Option<TaintName> {
     let Val::Str(string_ref) = value else {
         return None;
     };
-
-    state
-        .gc
-        .string_arena
-        .get(string_ref)
-        .map(|lua_string| String::from_utf8_lossy(lua_string.data()).into_owned())
+    let text = String::from_utf8_lossy(state.gc.string_arena.get(string_ref)?.data());
+    match &state.call_stack[state.ci].taint {
+        Some(current) if **current == *text => Some(TaintName::clone(current)),
+        _ => Some(TaintName::from(text)),
+    }
 }
 
 fn numeric_slot_index(value: f64) -> Option<i64> {
@@ -193,7 +194,7 @@ pub fn set_closure_taint(
 
 /// Read a live closure's stamp without creating registry state.
 #[inline]
-pub fn get_closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<String> {
+pub fn get_closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<TaintName> {
     if state.gc.closures.get(closure).is_none() {
         return None;
     }
@@ -218,7 +219,7 @@ pub(crate) fn closure_taint_cached_clean(state: &LuaState, closure: GcRef<Closur
 pub(crate) fn closure_taint_loaded(
     state: &mut LuaState,
     closure: GcRef<Closure>,
-) -> Option<String> {
+) -> Option<TaintName> {
     let slot = closure.index() as usize & (state.closure_taint_cache.len() - 1);
     if let Some(entry) = &state.closure_taint_cache[slot]
         && entry.closure == closure
@@ -256,7 +257,7 @@ fn closure_taint_entry_current(state: &LuaState, entry: &ClosureTaintCacheEntry)
 fn lookup_closure_taint(
     state: &mut LuaState,
     closure: GcRef<Closure>,
-) -> (Option<String>, Option<(GcRef<Table>, u32, u32)>) {
+) -> (Option<TaintName>, Option<(GcRef<Table>, u32, u32)>) {
     let key = state.gc.intern_string_static(CLOSURE_TAINT_KEY.as_bytes());
     let (value, stamps, registry_version, stamps_version) = {
         let Some(registry) = state.gc.tables.get(state.registry) else {
@@ -280,7 +281,7 @@ fn lookup_closure_taint(
 }
 
 /// Read the existing closure stamp during calls.
-pub(crate) fn closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<String> {
+pub(crate) fn closure_taint(state: &mut LuaState, closure: GcRef<Closure>) -> Option<TaintName> {
     get_closure_taint(state, closure)
 }
 
@@ -332,14 +333,7 @@ fn create_weak_closure_taint_table(state: &mut LuaState) -> LuaResult<GcRef<Tabl
 
 fn getstacktaint(state: &mut LuaState) -> LuaResult<u32> {
     ensure_runtime_tables(state)?;
-    // Report the deepest taint visible to the caller — matches the Elune
-    // `L->stacktaint` semantics where taint persists across calls. Our
-    // per-CI storage requires walking the stack to find it.
-    let taint = (0..=state.ci)
-        .rev()
-        .filter_map(|depth| state.call_stack.get(depth))
-        .find_map(|ci| ci.taint.as_ref());
-    match taint {
+    match crate::api::innermost_taint(state).cloned() {
         Some(name) => {
             let s = state.gc.intern_string(name.as_bytes());
             state.push(Val::Str(s));
@@ -367,7 +361,7 @@ fn setstacktaint(state: &mut LuaState) -> LuaResult<u32> {
     // that will keep executing after setstacktaint returns.
     let target = state.ci.checked_sub(1).unwrap_or(state.ci);
     if let Some(ci) = state.call_stack.get_mut(target) {
-        ci.taint = taint;
+        ci.set_taint(taint);
     }
     Ok(0)
 }
@@ -389,10 +383,6 @@ fn settaintmode(state: &mut LuaState) -> LuaResult<u32> {
 
 fn issecure(state: &mut LuaState) -> LuaResult<u32> {
     ensure_runtime_tables(state)?;
-    // Walk the live call stack (0..=ci) and report secure only when every
-    // frame is clean. Rilua stores taint per-CallInfo and doesn't auto-
-    // propagate it through `CallInfo::new`, so checking just the current
-    // frame would miss a tainted caller.
     let secure = crate::api::state_is_secure(state);
     state.push(Val::Bool(secure));
     Ok(1)
@@ -487,7 +477,7 @@ pub fn call_with_stack_taint(
     state: &mut LuaState,
     func_idx: usize,
     num_results: i32,
-    taint: Option<String>,
+    taint: Option<TaintName>,
 ) -> LuaResult<()> {
     let saved_taints: Vec<_> = state.call_stack[..=state.ci]
         .iter_mut()
@@ -507,7 +497,7 @@ pub fn call_with_stack_taint(
 fn forceinsecure(state: &mut LuaState) -> LuaResult<u32> {
     ensure_runtime_tables(state)?;
     if let Some(ci) = state.call_stack.get_mut(state.ci) {
-        ci.taint = Some(String::new());
+        ci.set_taint(Some(TaintName::from("")));
     }
     Ok(0)
 }
@@ -636,21 +626,21 @@ struct SecureRangeCaller {
     ci: usize,
     n_ccalls: u16,
     call_depth: u16,
-    taint: Option<String>,
+    taint: Option<TaintName>,
+    taint_inherited: bool,
 }
 
 impl SecureRangeCaller {
     fn capture(state: &LuaState) -> Self {
+        let frame = &state.call_stack[state.ci];
         Self {
             call_base: state.top,
             base: state.base,
             ci: state.ci,
             n_ccalls: state.n_ccalls,
             call_depth: state.call_depth,
-            taint: state
-                .call_stack
-                .get(state.ci)
-                .and_then(|ci| ci.taint.clone()),
+            taint: frame.taint.clone(),
+            taint_inherited: frame.taint_inherited,
         }
     }
 
@@ -669,6 +659,7 @@ impl SecureRangeCaller {
         state.top = self.call_base;
         if let Some(ci) = state.call_stack.get_mut(state.ci) {
             ci.taint = self.taint;
+            ci.taint_inherited = self.taint_inherited;
         }
     }
 }
@@ -1336,7 +1327,7 @@ mod tests {
     #[test]
     fn securecall_returns_results_and_restores_taint() {
         let mut state = new_state_with_taint_api();
-        state.call_stack[state.ci].taint = Some("CallerAddon".to_string());
+        state.call_stack[state.ci].taint = Some("CallerAddon".into());
         let closure_ref = state.gc.alloc_closure(Closure::Rust(RustClosure::new(
             count_args_callback,
             "count_args",
@@ -1368,7 +1359,7 @@ mod tests {
     #[test]
     fn secureexecuterange_visits_entries_securely_and_continues_after_errors() {
         let mut state = new_state_with_taint_api();
-        state.call_stack[state.ci].taint = Some("CallerAddon".to_string());
+        state.call_stack[state.ci].taint = Some("CallerAddon".into());
 
         let table_ref = state.gc.alloc_table(Table::new());
         state
@@ -1564,5 +1555,101 @@ mod tests {
             "#,
         )
         .expect("script failed");
+    }
+
+    /// Runs `script` with `run(fn)`, which calls `fn` from a function of the
+    /// add-on `Addon`, and with `writer(t, k)`, which tells who wrote `t[k]`.
+    fn run_taint_script(script: &str) {
+        let mut lua = Lua::new().expect("Lua::new failed");
+        lua.exec(
+            r#"
+            debug.settaintmode("rw")
+            function run(fn, ...) local a, b = fn(...) return a, b end
+            debug.setobjecttaint(run, "Addon")
+            function writer(t, k) return select(2, issecurevariable(t, k)) or "secure" end
+            "#,
+        )
+        .expect("prelude failed");
+        lua.exec(script).expect("script failed");
+    }
+
+    #[test]
+    fn store_of_an_unstamped_function_has_the_taint_of_its_caller() {
+        run_taint_script(
+            r#"
+            local t = {}
+            local function store(key) t[key] = true end
+            local function nested(key) store(key) end
+            run(nested, "called")
+            run(function() pcall(nested, "protected") end)
+            run(function() local o = setmetatable({}, { __call = function() store("metamethod") end }) o() end)
+            run(function() return nested("tail") end)
+            run(function() for _ in function() store("iterator") end do end end)
+            nested("secure")
+            for _, key in ipairs({ "called", "protected", "metamethod", "tail", "iterator" }) do
+                assert(writer(t, key) == "Addon", key .. ": " .. writer(t, key))
+            end
+            assert(writer(t, "secure") == "secure")
+            assert(issecure(), "the taint of a callee stays in its call")
+            "#,
+        );
+    }
+
+    #[test]
+    fn error_handler_has_the_taint_of_the_failed_function_and_the_caller_none() {
+        run_taint_script(
+            r#"
+            local t = {}
+            local function record(key) t[key] = true end
+            local function handler() record("handler") end
+            xpcall(function() run(function() error("boom") end) end, handler)
+            xpcall(function() run(string.rep) end, function() record("native error") end)
+            assert(writer(t, "handler") == "Addon", writer(t, "handler"))
+            assert(writer(t, "native error") == "Addon", writer(t, "native error"))
+            record("after")
+            assert(writer(t, "after") == "secure" and issecure())
+            "#,
+        );
+    }
+
+    #[test]
+    fn a_tag_replaces_an_inherited_taint_but_not_the_stamp_of_the_function() {
+        run_taint_script(
+            r#"
+            shared = {}
+            local function tag() shared.value = 1 end
+            debug.setobjecttaint(tag, "Other")
+            tag()
+            local t = {}
+            local function read(key) local _ = shared.value; t[key] = true end
+            run(read, "inherited")
+            local function stamped() local _ = shared.value; t.own = true end
+            debug.setobjecttaint(stamped, "Addon")
+            stamped()
+            assert(writer(t, "inherited") == "Other", writer(t, "inherited"))
+            assert(writer(t, "own") == "Addon", writer(t, "own"))
+            "#,
+        );
+    }
+
+    #[test]
+    fn coroutine_keeps_the_taint_of_its_first_resumer() {
+        run_taint_script(
+            r#"
+            local t = {}
+            local function store(key) t[key] = true end
+            local function body() store("first"); coroutine.yield(); store("second") end
+            local tainted, secure = coroutine.create(body), coroutine.create(body)
+            run(coroutine.resume, tainted)
+            assert(issecure(), "the resumer is unchanged")
+            assert(writer(t, "first") == "Addon", writer(t, "first"))
+            assert(coroutine.resume(tainted))
+            assert(writer(t, "second") == "Addon", writer(t, "second"))
+            assert(coroutine.resume(secure))
+            assert(writer(t, "first") == "secure", writer(t, "first"))
+            assert(coroutine.resume(secure))
+            assert(writer(t, "second") == "secure", writer(t, "second"))
+            "#,
+        );
     }
 }

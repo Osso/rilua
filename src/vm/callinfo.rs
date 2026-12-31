@@ -14,6 +14,18 @@
 /// caller reads `top` to determine how many were returned.
 pub const LUA_MULTRET: i32 = -1;
 
+/// Name of the add-on that a taint comes from.
+///
+/// Every call, closure stamp and tagged table slot of one add-on shares the
+/// text, so passing a taint on is no copy of a string. `Arc` with the `send`
+/// feature, as for `ProtoRef`.
+#[cfg(not(feature = "send"))]
+pub type TaintName = std::rc::Rc<str>;
+
+/// Name of the add-on that a taint comes from (thread-safe variant).
+#[cfg(feature = "send")]
+pub type TaintName = std::sync::Arc<str>;
+
 /// Per-call metadata for one active function invocation.
 ///
 /// Tracks the stack frame boundaries, saved program counter, and
@@ -59,7 +71,14 @@ pub struct CallInfo {
     /// `Some(addon_name)` means the frame is tainted by the named addon.
     /// When tainted code sets a variable, the variable inherits this taint.
     /// Used by `issecure()`, `issecurevariable()`, and `securecall()`.
-    pub taint: Option<String>,
+    ///
+    /// A function without a stamp runs with the taint of its caller, so this
+    /// is the taint of the running code also for such a function.
+    pub taint: Option<TaintName>,
+
+    /// Whether `taint` comes from the caller. A tagged slot that the function
+    /// reads replaces an inherited taint, but not a taint of its own.
+    pub taint_inherited: bool,
 }
 
 impl CallInfo {
@@ -79,7 +98,23 @@ impl CallInfo {
             tail_calls: 0,
             is_lua: false,
             taint: None,
+            taint_inherited: false,
         }
+    }
+
+    /// Gives this frame a taint of its own; `None` makes it secure.
+    #[inline]
+    pub fn set_taint(&mut self, taint: Option<TaintName>) {
+        self.taint = taint;
+        self.taint_inherited = false;
+    }
+
+    /// Sets the taint of a frame that `caller` calls: the stamp of the
+    /// function, or without one the taint of the caller.
+    #[inline(always)]
+    pub(crate) fn enter_from(&mut self, caller: &Self, stamp: Option<TaintName>) {
+        self.taint_inherited = stamp.is_none();
+        self.taint = stamp.or_else(|| caller.taint.clone());
     }
 }
 
