@@ -77,8 +77,8 @@ pub struct CallInfo {
     pub taint: Option<TaintName>,
 
     /// Whether the function has a taint of its own: its stamp, or the taint that
-    /// a host gave to its call. A tagged slot that the function reads replaces
-    /// any other taint, and only such another taint goes on to the caller.
+    /// a host gave to its call. Any other taint is replaced by a tagged slot that
+    /// the function reads and by a function that it calls.
     pub stamped: bool,
 }
 
@@ -118,12 +118,12 @@ impl CallInfo {
         self.taint = stamp.or_else(|| caller.taint.clone());
     }
 
-    /// Leaves the taint of a function that returned with its `caller`. A
-    /// function with a taint of its own on either side keeps the two apart.
+    /// Takes the taint that a called function left. Only a function with a taint
+    /// of its own gets its former one back.
     #[inline(always)]
-    pub(crate) fn leave_to(&mut self, caller: &mut Self) {
-        if self.taint.is_some() && !self.stamped && !caller.stamped {
-            caller.taint = self.taint.take();
+    pub(crate) fn adopt_taint(&mut self, left: Option<TaintName>) {
+        if left.is_some() && !self.stamped {
+            self.taint = left;
         }
     }
 }

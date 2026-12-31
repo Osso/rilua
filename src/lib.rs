@@ -246,6 +246,7 @@ impl Lua {
             self.state.close_upvalues(func_idx);
             self.state.top = func_idx;
             self.state.base = save_base;
+            self.state.adopt_failed_taint(save_ci);
             self.state.ci = save_ci;
             if self.state.ci < vm::state::MAXCALLS {
                 self.state.ci_overflow = false;
@@ -323,6 +324,7 @@ impl Lua {
                 self.state.close_upvalues(func_idx);
                 self.state.top = func_idx;
                 self.state.base = save_base;
+                self.state.adopt_failed_taint(save_ci);
                 self.state.ci = save_ci;
 
                 Err(LuaError::Runtime(RuntimeError {

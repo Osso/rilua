@@ -205,7 +205,7 @@ fn tainted_closure_cannot_order_secret_numbers_even_through_secure_call() {
         }
         for _, operation in ipairs(operations) do
             debug.setobjecttaint(operation, 'TestAddon')
-            local ok, message = pcall(securecallfunction, operation)
+            local ok, message = securecallfunction(pcall, operation)
             assert(not ok and string.find(message, "a secret number value", 1, true)
                 and string.find(message, "execution tainted by 'TestAddon'", 1, true), tostring(message))
         end
@@ -372,7 +372,7 @@ fn secret_nil_equality_and_table_reads_reject_tainted_callers() {
         }
         for _, operation in ipairs(operations) do
             debug.setobjecttaint(operation, 'TestAddon')
-            local ok, message = pcall(securecallfunction, operation)
+            local ok, message = securecallfunction(pcall, operation)
             assert(not ok and string.find(message, "value, while execution tainted by 'TestAddon')", 1, true), tostring(message))
         end
     "#,

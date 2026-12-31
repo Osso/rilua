@@ -166,7 +166,7 @@ fn host_secret_number_inspector_accepts_tainted_host_callback_without_unwrap() -
             assert(not pcall(secretunwrap, HostNumber))
         end
         debug.setobjecttaint(addon, 'NumberAddon')
-        addon()
+        securecallfunction(addon)
         assert(debug.getstacktaint() == nil)
         assert(secretunwrap(HostNumber) == 42)
     ",

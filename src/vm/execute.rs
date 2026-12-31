@@ -698,7 +698,7 @@ impl LuaState {
         }
         self.top = call_base + 3;
 
-        let result = self.call_function(call_base, 0);
+        let result = self.keep_taint(|state| state.call_function(call_base, 0));
 
         // Restore state (PUC-Rio: L->allowhook = 1, restore top/ci.top).
         self.hook.allow_hook = true;

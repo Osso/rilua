@@ -180,14 +180,6 @@ fn close_thread_upvalues(state: &mut LuaState) -> Vec<(GcRef<Upvalue>, usize)> {
     suspended
 }
 
-/// Gives the running native function the taint that a coroutine left.
-fn adopt_taint(state: &mut LuaState, taint: Option<TaintName>) {
-    let frame = &mut state.call_stack[state.ci];
-    if taint.is_some() && !frame.stamped {
-        frame.taint = taint;
-    }
-}
-
 /// Core resume logic shared by `coroutine.resume` and `coroutine.wrap`.
 ///
 /// Returns `Ok(results)` on success/yield, `Err(error_val)` on error.
@@ -369,7 +361,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
-            adopt_taint(state, taint_left);
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Ok(results)
         }
         Err(LuaError::Yield(n_results)) => {
@@ -391,7 +383,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Suspended, resumer);
             state.current_thread = saved_current_thread;
-            adopt_taint(state, taint_left);
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Ok(results)
         }
         Err(err) => {
@@ -412,7 +404,7 @@ pub(crate) fn auxresume(
             };
             state.save_and_restore_by_ref(co_ref, ThreadStatus::Dead, resumer);
             state.current_thread = saved_current_thread;
-            adopt_taint(state, taint_left);
+            state.call_stack[state.ci].adopt_taint(taint_left);
             Err(error_val)
         }
     }

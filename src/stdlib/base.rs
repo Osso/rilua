@@ -418,6 +418,7 @@ pub fn lua_pcall(state: &mut LuaState) -> LuaResult<u32> {
         }
         Err(err) => {
             // Error: restore state and push false + error value.
+            state.adopt_failed_taint(saved_ci);
             state.ci = saved_ci;
             state.base = state.call_stack[state.ci].base;
             state.n_ccalls = saved_n_ccalls;
@@ -529,6 +530,7 @@ pub fn lua_xpcall(state: &mut LuaState) -> LuaResult<u32> {
             };
 
             // NOW restore state (after handler has seen the full stack).
+            state.adopt_failed_taint(saved_ci);
             state.ci = saved_ci;
             state.base = state.call_stack[state.ci].base;
             state.n_ccalls = saved_n_ccalls;
@@ -1395,6 +1397,7 @@ fn restore_state(
     saved_n_ccalls: u16,
     saved_call_depth: u16,
 ) {
+    state.adopt_failed_taint(saved_ci);
     state.ci = saved_ci;
     state.base = state.call_stack[state.ci].base;
     state.n_ccalls = saved_n_ccalls;

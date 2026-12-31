@@ -1580,6 +1580,8 @@ mod tests {
             local t = {}
             local function store(key) t[key] = true end
             local function nested(key) store(key) end
+            nested("secure")
+            assert(writer(t, "secure") == "secure")
             run(nested, "called")
             run(function() pcall(nested, "protected") end)
             run(function() local o = setmetatable({}, { __call = function() store("metamethod") end }) o() end)
@@ -1589,25 +1591,37 @@ mod tests {
             for _, key in ipairs({ "called", "protected", "metamethod", "tail", "iterator" }) do
                 assert(writer(t, key) == "Addon", key .. ": " .. writer(t, key))
             end
-            assert(writer(t, "secure") == "secure")
-            assert(issecure(), "the taint of a callee stays in its call")
+            assert(writer(t, "secure") == "Addon", "a caller without a taint keeps that of the add-on")
             "#,
         );
     }
 
     #[test]
-    fn error_handler_has_the_taint_of_the_failed_function_and_the_caller_none() {
+    fn error_handler_and_caller_have_the_taint_of_the_failed_function() {
         run_taint_script(
             r#"
             local t = {}
             local function record(key) t[key] = true end
-            local function handler() record("handler") end
-            xpcall(function() run(function() error("boom") end) end, handler)
-            xpcall(function() run(string.rep) end, function() record("native error") end)
+            local function fail() run(function() error("boom") end) end
+            for name, call in pairs({
+                handler = function() xpcall(fail, function() record("handler") end) end,
+                native = function() xpcall(function() run(string.rep) end, function() record("native") end) end,
+                pcall = function() pcall(fail) end,
+            }) do
+                securecall(function()
+                    call()
+                    record("after " .. name)
+                end)
+                assert(writer(t, "after " .. name) == "Addon", name)
+            end
             assert(writer(t, "handler") == "Addon", writer(t, "handler"))
-            assert(writer(t, "native error") == "Addon", writer(t, "native error"))
-            record("after")
-            assert(writer(t, "after") == "secure" and issecure())
+            assert(writer(t, "native") == "Addon", writer(t, "native"))
+
+            local function stamped() pcall(fail); record("own") end
+            debug.setobjecttaint(stamped, "Other")
+            securecall(stamped)
+            assert(writer(t, "own") == "Other", "a function with its own taint gets it back")
+            assert(issecure())
             "#,
         );
     }
@@ -1619,10 +1633,10 @@ mod tests {
             shared, other = {}, {}
             local function tag() shared.value = 1 end
             debug.setobjecttaint(tag, "First")
-            tag()
+            securecall(tag)
             tag = function() other.value = 1 end
             debug.setobjecttaint(tag, "Second")
-            tag()
+            securecall(tag)
             local t = {}
             local function read(from) return from.value end
             local function secure_caller()
@@ -1633,15 +1647,28 @@ mod tests {
             end
             local function own_caller() read(shared); t.own = true end
             debug.setobjecttaint(own_caller, "Addon")
-            own_caller()
+            securecall(own_caller)
             assert(writer(t, "own") == "Addon", writer(t, "own"))
-            assert(issecure(), "a function with its own taint keeps it")
             securecall(secure_caller)
             assert(writer(t, "first") == "First", writer(t, "first"))
             assert(writer(t, "second") == "Second", writer(t, "second"))
             assert(issecure(), "securecall restores the caller")
             read(shared)
             assert(debug.getstacktaint() == "First")
+            "#,
+        );
+    }
+
+    #[test]
+    fn a_finalizer_leaves_no_taint_with_the_running_function() {
+        run_taint_script(
+            r#"
+            local ran
+            local function finalize() ran = true end
+            debug.setobjecttaint(finalize, "Addon")
+            for _ = 1, 3 do getmetatable(newproxy(true)).__gc = finalize end
+            collectgarbage()
+            assert(ran and issecure())
             "#,
         );
     }
@@ -1655,7 +1682,7 @@ mod tests {
             shared = {}
             function tag() shared.value = 1 end
             debug.setobjecttaint(tag, "Addon")
-            tag()
+            securecall(tag)
             local _ = shared.value
             assert(not issecure())
             "#,
@@ -1672,13 +1699,13 @@ mod tests {
             shared = {}
             local function tag() shared.value = 1 end
             debug.setobjecttaint(tag, "Other")
-            tag()
+            securecall(tag)
             local t = {}
             local function read(key) local _ = shared.value; t[key] = true end
-            run(read, "inherited")
+            securecall(run, read, "inherited")
             local function stamped() local _ = shared.value; t.own = true end
             debug.setobjecttaint(stamped, "Addon")
-            stamped()
+            securecall(stamped)
             assert(writer(t, "inherited") == "Other", writer(t, "inherited"))
             assert(writer(t, "own") == "Addon", writer(t, "own"))
             "#,
@@ -1693,20 +1720,19 @@ mod tests {
             local function store(key) t[key] = true end
             local function body() store("first"); coroutine.yield(); store("second") end
             local tainted, secure = coroutine.create(body), coroutine.create(body)
-            run(coroutine.resume, tainted)
-            assert(issecure(), "the resumer is unchanged")
+            securecall(run, coroutine.resume, tainted)
             assert(writer(t, "first") == "Addon", writer(t, "first"))
             assert(coroutine.resume(tainted))
             assert(writer(t, "second") == "secure", writer(t, "second"))
             assert(coroutine.resume(secure))
             assert(writer(t, "first") == "secure", writer(t, "first"))
-            run(coroutine.resume, secure)
+            securecall(run, coroutine.resume, secure)
             assert(writer(t, "second") == "Addon", writer(t, "second"))
 
             shared = {}
             local function tag() shared.value = 1 end
             debug.setobjecttaint(tag, "Other")
-            tag()
+            securecall(tag)
             for _, stop in ipairs({ coroutine.yield, error, tostring }) do
                 local function resume_reader()
                     local co = coroutine.create(function() local _ = shared.value; stop("end") end)

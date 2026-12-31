@@ -13,21 +13,22 @@ fn stamped_closures_protect_tables_across_call_boundaries() {
         local write = function() protected.value = 99 end
         debug.setobjecttaint(read, 'Addon')
         debug.setobjecttaint(write, 'Addon')
-        assert(not pcall(read), 'stamped read bypassed security')
-        assert(not pcall(write), 'stamped write bypassed security')
+        -- Without the taint that an earlier refused call leaves with this chunk.
+        local function refused(call, ...) return not securecallfunction(call, ...) end
+        assert(refused(pcall, read), 'stamped read bypassed security')
+        assert(refused(pcall, write), 'stamped write bypassed security')
         local function tail() return read() end
-        assert(not pcall(tail), 'tail call bypassed security')
-        local ok, allowed = pcall(function() return pcall(read) end)
+        assert(refused(pcall, tail), 'tail call bypassed security')
+        local ok, allowed = securecallfunction(pcall, function() return pcall(read) end)
         assert(ok and not allowed, 'nested pcall bypassed security')
         local callbacks = { read, write }
         collectgarbage('collect')
         for _, callback in ipairs(callbacks) do
-            assert(not pcall(callback), 'delayed callback bypassed security')
+            assert(refused(pcall, callback), 'delayed callback bypassed security')
         end
-        local co = coroutine.create(read)
-        assert(not coroutine.resume(co), 'coroutine bypassed security')
+        assert(refused(coroutine.resume, coroutine.create(read)), 'coroutine bypassed security')
         assert(protected.value == 17, 'failed write changed table')
-        assert(debug.getstacktaint() == nil, 'callee taint escaped to caller')
+        assert(debug.getstacktaint() == nil, 'secure call left a taint')
         debug.setobjecttaint(read, nil)
         assert(read() == 17, 'cleared closure stayed tainted')
     "#,
@@ -67,10 +68,10 @@ fn nested_closures_created_by_addon_remain_tainted_across_secure_calls_and_gc() 
         settablesecurity(protected, 0)
         local function make() return function() return protected.value end end
         debug.setobjecttaint(make, 'Addon')
-        local callback = make()
-        assert(not pcall(securecallfunction, callback))
+        local callback = securecallfunction(make)
+        assert(not securecallfunction(pcall, callback))
         collectgarbage('collect')
-        assert(not pcall(securecallfunction, callback))
+        assert(not securecallfunction(pcall, callback))
         local function trusted() return function() return protected.value end end
         assert(securecallfunction(trusted()) == 17)
         callback = nil
@@ -212,7 +213,7 @@ fn secure_store_clears_the_tag_of_the_slot() {
             addonGlobal = value
         end
         debug.setobjecttaint(addon, 'Addon')
-        addon(1)
+        securecallfunction(addon, 1)
         slots.set, slots[7], slots.gone = 2, 2, nil
         rawset(slots, 'raw', 2)
         addonGlobal = 2
@@ -254,7 +255,7 @@ fn a_secure_store_clears_only_the_tag_of_its_own_key() {
         local slots = {}
         local function addon() slots[7], slots['7'], slots.other = 1, 1, 1 end
         debug.setobjecttaint(addon, 'Addon')
-        addon()
+        securecallfunction(addon)
         slots.untagged, slots[8], slots[7.5], slots[true] = 1, 1, 1, 1
         slots['7'] = 2
         assert(issecurevariable(slots, '7'))
