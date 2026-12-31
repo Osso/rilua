@@ -826,6 +826,7 @@ fn handle_table_settable(
         None => {
             ensure_table_not_frozen(state, table_ref)?;
             raw_set_new_slot(state, table_ref, key, value)?;
+            state.notify_backed_store(table_ref, key, value)?;
             Ok(SettableStep::Done)
         }
         Some(tm_val) => resolve_settable_tm(state, current, key, value, tm_val),

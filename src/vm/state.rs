@@ -28,6 +28,9 @@ pub use execution_watchdog::DEFAULT_WATCHDOG_DISPATCH_INTERVAL;
 mod environment_transfer;
 pub use environment_transfer::EnvironmentTransferHook;
 
+mod backed_store;
+pub use backed_store::BackedStoreHook;
+
 /// Receives an error that `secureexecuterange` caught from a callback.
 ///
 /// The value is the error object `pcall` would return. It is on the stack, so it
@@ -731,6 +734,9 @@ pub struct LuaState {
     /// Optional host conversion of direct values crossing Lua environments.
     pub environment_transfer_hook: Option<EnvironmentTransferHook>,
 
+    /// Optional host notice of a new key in a table with a host backing.
+    pub backed_store_hook: Option<BackedStoreHook>,
+
     /// Host error path for `secureexecuterange`; without it the errors are lost.
     pub callback_error_reporter: Option<CallbackErrorReporter>,
 
@@ -909,6 +915,7 @@ impl LuaState {
             global,
             global_slots: None,
             environment_transfer_hook: None,
+            backed_store_hook: None,
             callback_error_reporter: None,
             registry,
             open_upvalues: Vec::new(),
