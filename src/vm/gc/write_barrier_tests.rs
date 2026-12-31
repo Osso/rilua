@@ -304,3 +304,28 @@ fn require_keeps_the_name_of_a_module_without_result() -> LuaResult<()> {
         "assert(package.loaded.barrier_module == true)",
     )
 }
+
+#[test]
+fn register_function_keeps_a_new_global_function() -> LuaResult<()> {
+    let write = |lua: &mut Lua| lua.register_function("fresh_global", |_| Ok(0));
+    assert_kept("target = _G", write, "fresh_global()")
+}
+
+#[test]
+fn set_global_keeps_the_new_value() -> LuaResult<()> {
+    let write = |lua: &mut Lua| {
+        let value = fresh_table(lua)?;
+        lua.set_global("fresh_global", value)
+    };
+    let setup = format!("target = _G {FRESH}");
+    assert_kept(&setup, write, "assert(fresh_global.marker == 'kept')")
+}
+
+#[test]
+fn io_output_keeps_the_new_default_file() -> LuaResult<()> {
+    assert_script_keeps(
+        "target = debug.getregistry()",
+        "io.output('/dev/null')",
+        "assert(io.type(io.output()) == 'file')",
+    )
+}

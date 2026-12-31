@@ -254,6 +254,7 @@ fn setiofile(state: &mut LuaState, key: &str, val: Val) -> LuaResult<()> {
         .get_mut(registry)
         .ok_or_else(|| runtime_error("registry not found".into()))?;
     reg.raw_set(Val::Str(key_ref), val, &state.gc.string_arena)?;
+    state.gc.barrier_back(registry);
     Ok(())
 }
 
