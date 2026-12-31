@@ -3,7 +3,7 @@
 //! Reference: `lstrlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::stdlib::{arg_error, type_error};
+use crate::stdlib::{arg_error, get_where, type_error};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::LuaState;
@@ -31,20 +31,26 @@ fn arg(state: &LuaState, n: usize) -> Val {
 
 /// Extracts a string argument as bytes. Returns the byte slice data as a Vec.
 fn check_string(state: &LuaState, n: usize) -> LuaResult<Vec<u8>> {
-    let val = arg(state, n);
+    string_bytes(state, arg(state, n)).ok_or_else(|| type_error(state, n, "string"))
+}
+
+/// The bytes of a value that Lua accepts as a string (`lua_isstring`): a string or a number.
+fn string_bytes(state: &LuaState, val: Val) -> Option<Vec<u8>> {
     match val {
-        Val::Str(r) => state
-            .gc
-            .string_arena
-            .get(r)
-            .map(|s| s.data().to_vec())
-            .ok_or_else(|| type_error(state, n, "string")),
-        Val::Num(_) => {
-            // Lua coerces numbers to strings for string functions.
-            Ok(format!("{val}").into_bytes())
-        }
-        _ => Err(type_error(state, n, "string")),
+        Val::Str(r) => state.gc.string_arena.get(r).map(|s| s.data().to_vec()),
+        Val::Num(_) => Some(format!("{val}").into_bytes()),
+        _ => None,
     }
+}
+
+/// The argument as a string value; a number becomes its string.
+fn check_string_val(state: &mut LuaState, n: usize) -> LuaResult<Val> {
+    let val = arg(state, n);
+    if matches!(val, Val::Str(_)) {
+        return Ok(val);
+    }
+    let bytes = check_string(state, n)?;
+    Ok(Val::Str(state.gc.intern_string(&bytes)))
 }
 
 /// Extracts a numeric argument, coercing strings to numbers.
@@ -375,36 +381,32 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
 
         match spec_char {
             b'd' | b'i' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let int_val = n as i64;
                 let formatted = format_with_spec(spec, &FormatArg::Int(int_val));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'u' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = format_with_spec(spec, &FormatArg::Uint(uint_val));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'o' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = format_with_spec(spec, &FormatArg::Oct(uint_val));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'x' | b'X' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let uint_val = n as u64;
                 let formatted = if spec_char == b'x' {
@@ -415,16 +417,14 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 let formatted = format_with_spec(spec, &FormatArg::Float(n));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'c' => {
-                let val = arg(state, arg_idx);
+                let n = check_number(state, arg_idx)?;
                 arg_idx += 1;
-                let n = coerce_to_number_err(state, val, arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let ch = (n as u32 & 0xFF) as u8;
                 result.push(ch);
@@ -462,15 +462,8 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 // %q: quoted string (adds quotes and escapes special chars).
                 let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let Val::Str(r) = val else {
-                    return Err(type_error(state, arg_idx - 1, "string"));
-                };
-                let s = state
-                    .gc
-                    .string_arena
-                    .get(r)
-                    .map(|s| s.data().to_vec())
-                    .unwrap_or_default();
+                let s = string_bytes(state, val)
+                    .ok_or_else(|| type_error(state, arg_idx - 1, "string"))?;
                 result.push(b'"');
                 for &byte in &s {
                     match byte {
@@ -539,25 +532,6 @@ fn append_secret_format_string(
         .ok_or_else(|| arg_error(state, arg_index, "secret string has been collected"))?;
     output.extend_from_slice(string.data());
     Ok(true)
-}
-
-/// Coerce a value to f64 or return an error.
-fn coerce_to_number_err(state: &LuaState, val: Val, arg_n: usize) -> LuaResult<f64> {
-    match val {
-        Val::Num(n) => Ok(n),
-        Val::Str(r) => {
-            let s = state
-                .gc
-                .string_arena
-                .get(r)
-                .map(|s| String::from_utf8_lossy(s.data()).to_string())
-                .unwrap_or_default();
-            s.trim()
-                .parse::<f64>()
-                .map_err(|_| type_error(state, arg_n - 1, "number"))
-        }
-        _ => Err(type_error(state, arg_n - 1, "number")),
-    }
 }
 
 /// Format argument types for the spec formatter.
@@ -1653,8 +1627,8 @@ pub fn str_match(state: &mut LuaState) -> LuaResult<u32> {
 ///
 /// We implement this by creating a Rust closure that holds state.
 pub fn str_gmatch(state: &mut LuaState) -> LuaResult<u32> {
-    let s_val = arg(state, 0);
-    let pat_val = arg(state, 1);
+    let s_val = check_string_val(state, 0)?;
+    let pat_val = check_string_val(state, 1)?;
 
     // Store the source string and pattern as upvalues, plus the current position.
     let closure = crate::vm::closure::Closure::Rust(crate::vm::closure::RustClosure {
@@ -1773,7 +1747,10 @@ pub fn str_gsub(state: &mut LuaState) -> LuaResult<u32> {
     let max_replacements = opt_int(state, 3, i64::MAX)?.max(0) as usize;
 
     // `luaL_argcheck` on the replacement comes after argument 4.
-    if nargs(state) < 3 {
+    if !matches!(
+        repl_val,
+        Val::Str(_) | Val::Num(_) | Val::Function(_) | Val::Table(_)
+    ) {
         return Err(arg_error(state, 3, "string/function/table expected"));
     }
 
@@ -1839,14 +1816,9 @@ fn get_gsub_replacement(
     repl: Val,
 ) -> LuaResult<Vec<u8>> {
     match repl {
-        Val::Str(r) => {
+        Val::Str(_) | Val::Num(_) => {
             // String replacement with capture references (%0-%9).
-            let repl_bytes = state
-                .gc
-                .string_arena
-                .get(r)
-                .map(|s| s.data().to_vec())
-                .unwrap_or_default();
+            let repl_bytes = string_bytes(state, repl).unwrap_or_default();
 
             let mut result = Vec::new();
             let mut i = 0;
@@ -1916,7 +1888,7 @@ fn get_gsub_replacement(
                 get_capture_val(state, &ms.captures[0], src)?
             };
             let val = state.gettable(repl, key)?;
-            Ok(val_to_replacement(state, val, src, match_start, match_end))
+            val_to_replacement(state, val, &src[match_start..match_end])
         }
         Val::Function(_) => {
             // Function replacement: call with captures (or whole match).
@@ -1943,18 +1915,9 @@ fn get_gsub_replacement(
             let result_val = state.stack_get(call_base);
             state.top = call_base;
 
-            Ok(val_to_replacement(
-                state,
-                result_val,
-                src,
-                match_start,
-                match_end,
-            ))
+            val_to_replacement(state, result_val, &src[match_start..match_end])
         }
-        _ => {
-            // Non-string, non-table, non-function: use as-is.
-            Ok(src[match_start..match_end].to_vec())
-        }
+        _ => unreachable!("str_gsub checks the type of the replacement"),
     }
 }
 
@@ -1978,26 +1941,23 @@ fn get_capture_val(state: &mut LuaState, cap: &Capture, src: &[u8]) -> LuaResult
     }
 }
 
-/// Convert a replacement value to bytes. If nil/false, use the original match.
-fn val_to_replacement(
-    state: &LuaState,
-    val: Val,
-    src: &[u8],
-    match_start: usize,
-    match_end: usize,
-) -> Vec<u8> {
-    if val.is_nil() || val == Val::Bool(false) {
-        return src[match_start..match_end].to_vec();
+/// The bytes of a table or function result: nil and false keep the match, a string or a number
+/// replaces it, any other type is an error (`add_value` in `lstrlib.c`).
+fn val_to_replacement(state: &LuaState, val: Val, original: &[u8]) -> LuaResult<Vec<u8>> {
+    if matches!(val, Val::Nil | Val::Bool(false)) {
+        return Ok(original.to_vec());
     }
-    match val {
-        Val::Str(r) => state
-            .gc
-            .string_arena
-            .get(r)
-            .map(|s| s.data().to_vec())
-            .unwrap_or_default(),
-        _ => format!("{val}").into_bytes(),
-    }
+    string_bytes(state, val).ok_or_else(|| {
+        LuaError::Runtime(RuntimeError {
+            message: format!(
+                "{}invalid replacement value (a {})",
+                get_where(state, 1),
+                val.type_name()
+            ),
+            level: 0,
+            traceback: vec![],
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------

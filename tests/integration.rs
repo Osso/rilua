@@ -1163,6 +1163,64 @@ fn string_gsub_table_replacement() {
 }
 
 #[test]
+fn string_gsub_number_replacement() {
+    let (stdout, _, code) = run_rilua(
+        "print(('a DUNGEON b'):gsub('DUNGEON', 2100)) \
+         print(('a b c d'):gsub('%a', {a = 1.5, b = false, c = 'x'})) \
+         local r = {a = 7, b = false} print(('abc'):gsub('%a', function(c) return r[c] end))",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "a 2100 b\t1\n1.5 b x d\t4\n7bc\t3\n");
+}
+
+#[test]
+fn string_gsub_rejects_other_replacements() {
+    let (stdout, _, code) = run_rilua(
+        "local function message(repl) \
+             local ok, err = pcall(function() return (string.gsub('a', 'a', repl)) end) \
+             assert(not ok) print((err:gsub('^.-:%d+: ', ''))) \
+         end \
+         for _, value in ipairs({true, false, io.stdout}) do message(value) end \
+         message(nil) \
+         assert(not pcall(string.gsub, 'a', 'no match', true)) \
+         for _, value in ipairs({true, {}, print, io.stdout}) do \
+             message({a = value}) message(function() return value end) \
+         end",
+    );
+    assert_eq!(code, 0);
+    let argument = "bad argument #3 to 'gsub' (string/function/table expected)\n".repeat(4);
+    let results: String = ["boolean", "table", "function", "userdata"]
+        .iter()
+        .map(|kind| format!("invalid replacement value (a {kind})\n").repeat(2))
+        .collect();
+    assert_eq!(stdout, argument + &results);
+}
+
+#[test]
+fn string_functions_take_numbers() {
+    let (stdout, _, code) = run_rilua(
+        "local found = {} \
+         for digit in string.gmatch(120, '%d') do found[#found + 1] = digit end \
+         for zero in string.gmatch('10203', 0) do found[#found + 1] = zero end \
+         print(table.concat(found, ' ')) \
+         print(pcall(string.gmatch, nil, 'a')) print(pcall(string.gmatch, 'a')) \
+         print(string.find(1203, 20), string.match(1203, '2.'), string.rep(12, 2), string.len(123)) \
+         print(string.reverse(12), string.sub(1234, 2, 3), string.byte(1)) \
+         print(string.format(12), string.format('%q', 12)) \
+         print(string.format('%d %x %.1f', '0x10', ' 17 ', '2.5')) \
+         print(pcall(string.format, '%d', 'x'))",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout,
+        "1 2 0 0 0\nfalse\tbad argument #1 to '?' (string expected, got nil)\n\
+         false\tbad argument #2 to '?' (string expected, got no value)\n\
+         2\t20\t1212\t3\n21\t23\t49\n12\t\"12\"\n16 11 2.5\n\
+         false\tbad argument #2 to '?' (number expected, got string)\n"
+    );
+}
+
+#[test]
 fn string_find_anchor() {
     let (stdout, _, code) = run_rilua("print(string.find('hello', '^hel'))");
     assert_eq!(code, 0);
