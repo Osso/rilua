@@ -21,6 +21,7 @@
 //! `n_ccalls == 0`, preventing yield across C-call boundaries.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
+use crate::handles::Thread;
 use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::closure::{Closure, RustClosure, Upvalue};
 use crate::vm::execute::{self, CallResult};
@@ -592,18 +593,11 @@ pub fn co_status(state: &mut LuaState) -> LuaResult<u32> {
         ));
     };
 
-    // Check if this coroutine is the currently running one.
-    if state.current_thread == Some(co_ref) {
-        let s = state.gc.intern_string_static(b"running");
-        state.push(Val::Str(s));
-        return Ok(1);
-    }
-
-    let status_str: &'static [u8] = match state.gc.threads.get(co_ref).map(|t| t.status) {
-        Some(ThreadStatus::Running) => b"running",
-        Some(ThreadStatus::Initial) | Some(ThreadStatus::Suspended) => b"suspended",
-        Some(ThreadStatus::Normal) => b"normal",
-        Some(ThreadStatus::Dead) | None => b"dead",
+    let status_str: &'static [u8] = match Thread(co_ref).status(state) {
+        ThreadStatus::Running => b"running",
+        ThreadStatus::Initial | ThreadStatus::Suspended => b"suspended",
+        ThreadStatus::Normal => b"normal",
+        ThreadStatus::Dead => b"dead",
     };
 
     let s = state.gc.intern_string_static(status_str);

@@ -3026,6 +3026,32 @@ fn coroutine_status_running() {
 }
 
 #[test]
+fn coroutine_status_is_normal_only_while_another_coroutine_runs() {
+    let (stdout, stderr, code) = run_rilua(
+        "local outer \
+         outer = coroutine.create(function() \
+             local function report(where) print(where, coroutine.status(outer)) end \
+             local inner = coroutine.create(function() \
+                 report('inner') \
+                 coroutine.yield() \
+             end) \
+             coroutine.resume(inner) report('yielded') \
+             coroutine.resume(inner) report('ended') \
+             coroutine.resume(coroutine.create(function() report('inner') error('x') end)) \
+             report('failed') \
+         end) \
+         print(coroutine.resume(outer)) \
+         print(coroutine.status(outer))",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "inner\tnormal\nyielded\trunning\nended\trunning\n\
+         inner\tnormal\nfailed\trunning\ntrue\ndead\n"
+    );
+}
+
+#[test]
 fn coroutine_resume_dead_fails() {
     let (stdout, _, code) = run_rilua(
         "local co = coroutine.create(function() end) \

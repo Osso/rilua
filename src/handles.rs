@@ -155,12 +155,16 @@ impl Function {
 
 impl Thread {
     /// Returns the status of this coroutine thread.
+    ///
+    /// The thread table keeps `Running` for a coroutine that waits for another one: it is `Normal`.
     pub fn status(&self, state: &LuaState) -> ThreadStatus {
-        state
-            .gc
-            .threads
-            .get(self.0)
-            .map_or(ThreadStatus::Dead, |t| t.status)
+        match state.gc.threads.get(self.0).map(|t| t.status) {
+            Some(ThreadStatus::Running) if state.current_thread != Some(self.0) => {
+                ThreadStatus::Normal
+            }
+            Some(status) => status,
+            None => ThreadStatus::Dead,
+        }
     }
 
     /// Returns the underlying `GcRef` for internal use.
