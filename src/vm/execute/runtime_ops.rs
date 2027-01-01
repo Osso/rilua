@@ -1,6 +1,6 @@
 //! Runtime helpers extracted from the main execute loop.
 
-use crate::error::LuaResult;
+use crate::error::{LuaError, LuaResult};
 use crate::table_security::{
     BOOLEAN_TEST, INDEXED_ASSIGNMENT, OperandSite, TableAccess, checked_order_operand,
     checked_truthiness, is_secret_value, secret_text_payload, secret_violation, wrap_secret,
@@ -51,6 +51,15 @@ pub fn get_where(state: &LuaState, level: u32) -> String {
     }
 
     String::new()
+}
+
+/// Puts the position of the running Lua function in front of an error text, as
+/// `luaG_runerror` does. A Rust function has no position.
+fn add_position(state: &LuaState, mut error: LuaError) -> LuaError {
+    if let LuaError::Runtime(error) = &mut error {
+        error.message.insert_str(0, &get_where(state, 0));
+    }
+    error
 }
 
 /// Looks up a metamethod for the given value.
@@ -401,7 +410,9 @@ pub(super) fn table_set(
         .tables
         .get_mut(table_ref)
         .ok_or_else(|| runtime_error_simple("invalid table reference"))?;
-    let memory_delta = table.raw_set_with_memory_delta(key, value, &state.gc.string_arena)?;
+    let memory_delta = table
+        .raw_set_with_memory_delta(key, value, &state.gc.string_arena)
+        .map_err(|error| add_position(state, error))?;
     if memory_delta > 0 {
         state.gc.gc_state.total_bytes += memory_delta;
     }
@@ -856,7 +867,10 @@ fn table_has_no_metatable(state: &LuaState, table_ref: GcRef<Table>) -> LuaResul
 #[inline]
 pub(super) fn ensure_table_not_frozen(state: &LuaState, table_ref: GcRef<Table>) -> LuaResult<()> {
     if state.gc.tables.is_frozen(table_ref) {
-        return Err(runtime_error_simple("attempt to modify a frozen table"));
+        return Err(add_position(
+            state,
+            runtime_error_simple("attempt to modify a frozen table"),
+        ));
     }
     if state
         .gc
@@ -864,8 +878,9 @@ pub(super) fn ensure_table_not_frozen(state: &LuaState, table_ref: GcRef<Table>)
         .get(table_ref)
         .is_some_and(Table::is_read_only)
     {
-        return Err(runtime_error_simple(
-            "attempted to perform indexed assignment on a frozen table",
+        return Err(add_position(
+            state,
+            runtime_error_simple("attempted to perform indexed assignment on a frozen table"),
         ));
     }
     Ok(())

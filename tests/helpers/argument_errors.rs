@@ -315,3 +315,29 @@ fn a_write_to_a_frozen_table_has_the_native_text() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_rejected_write_in_lua_code_names_its_line() {
+    let mut lua = Lua::new().unwrap();
+    lua.register_function("freeze", freeze).unwrap();
+    lua.exec(
+        r#"
+        local function message(source, ...)
+            local ok, e = pcall(assert(loadstring(source, "@write.lua")), ...)
+            assert(not ok)
+            return e
+        end
+        local frozen_text = "attempted to perform indexed assignment on a frozen table"
+        local frozen = freeze({ key = 1 })
+        local with_metatable = freeze(setmetatable({ key = 1 }, {}))
+        for _, target in ipairs({ frozen, with_metatable }) do
+            assert(message("local t = ...\nt.key = 2", target) == "write.lua:2: " .. frozen_text)
+            assert(message("local t = ...\n\nt.new = 2", target) == "write.lua:3: " .. frozen_text)
+        end
+        assert(message("local t = {}\nt[nil] = 1") == "write.lua:2: table index is nil")
+        assert(message("local t = {}\nt[0/0] = 1") == "write.lua:2: table index is NaN")
+        assert(select(2, pcall(rawset, frozen, "key", 2)) == frozen_text)
+    "#,
+    )
+    .unwrap();
+}
