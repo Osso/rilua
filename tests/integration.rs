@@ -3373,6 +3373,51 @@ fn debug_getinfo_what_n() {
 }
 
 #[test]
+fn debug_getinfo_names_the_frames_of_a_coroutine() {
+    let (stdout, stderr, code) = run_rilua(
+        "local function inner() coroutine.yield() end \
+         local co = coroutine.create(function() inner() end) \
+         coroutine.resume(co) \
+         local function name(level) return debug.getinfo(co, level, 'n').name end \
+         local top, below = name(0), name(1) \
+         print(top, below)",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "yield\tinner\n");
+}
+
+#[test]
+fn debug_reads_the_running_coroutine_as_a_thread() {
+    let (stdout, stderr, code) = run_rilua(
+        "coroutine.wrap(function() \
+             local here = coroutine.running() \
+             local info = debug.getinfo(here, 1, 'Sl') \
+             print(debug.getinfo(here, 0, 'n').name, info.what, info.currentline) \
+             print((debug.getlocal(here, 1, 1))) \
+             print(debug.setlocal(here, 1, 2, 7), info) \
+             print(debug.traceback(here) == debug.traceback()) \
+         end)()",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "getinfo\tLua\t1\nhere\ninfo\t7\ntrue\n");
+}
+
+#[test]
+fn debug_finds_no_frame_of_a_coroutine_that_waits_for_another() {
+    let (stdout, stderr, code) = run_rilua(
+        "local outer \
+         outer = coroutine.create(function() \
+             coroutine.wrap(function() \
+                 print(debug.getinfo(outer, 0), debug.getinfo(outer, 1)) \
+             end)() \
+         end) \
+         print(coroutine.resume(outer))",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "nil\tnil\ntrue\n");
+}
+
+#[test]
 fn debug_getinfo_invalid_level() {
     let (stdout, _, code) = run_rilua("print(debug.getinfo(100))");
     assert_eq!(code, 0);

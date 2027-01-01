@@ -14,7 +14,7 @@ use crate::vm::closure::Closure;
 use crate::vm::debug_info;
 use crate::vm::gc::arena::GcRef;
 use crate::vm::state::{
-    DebugInfoField, Gc, HookState, LuaState, MASK_CALL, MASK_COUNT, MASK_LINE, MASK_RET,
+    DebugInfoField, Gc, HookState, LuaState, LuaThread, MASK_CALL, MASK_COUNT, MASK_LINE, MASK_RET,
 };
 use crate::vm::string::LuaString;
 use crate::vm::table::Table;
@@ -69,6 +69,18 @@ fn check_number(state: &LuaState, n: usize) -> LuaResult<f64> {
 /// Returns the thread-offset: 1 if arg(0) is a Thread, else 0.
 fn get_thread_offset(state: &LuaState) -> usize {
     usize::from(nargs(state) >= 1 && matches!(arg(state, 0), Val::Thread(_)))
+}
+
+/// The coroutine argument, or `None` when the frames are in `state`: without a thread argument,
+/// and for the running coroutine, whose saved stack is empty.
+fn inspected_coroutine(state: &LuaState) -> Option<GcRef<LuaThread>> {
+    if nargs(state) == 0 {
+        return None;
+    }
+    match arg(state, 0) {
+        Val::Thread(r) if state.current_thread != Some(r) => Some(r),
+        _ => None,
+    }
 }
 
 #[inline]
@@ -147,6 +159,10 @@ fn resolve_stack_level_raw(
     _gc: &Gc,
     level: usize,
 ) -> Option<StackLevel> {
+    // The frames of a coroutine that waits for another one are with its resume call.
+    if call_stack.is_empty() {
+        return None;
+    }
     let mut ci_idx = ci;
     let mut remaining = level as i64;
 
@@ -834,15 +850,7 @@ pub fn db_getinfo(state: &mut LuaState) -> LuaResult<u32> {
     let func_val = arg(state, func_arg_idx);
 
     // Determine which thread to inspect.
-    let co_ref = if func_arg_idx == 1 {
-        if let Val::Thread(r) = arg(state, 0) {
-            Some(r)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let co_ref = inspected_coroutine(state);
 
     // Resolve the argument to a (ci_idx, closure_ref) pair, or a tail call.
     // When a coroutine is passed, resolve against its CI stack.
@@ -969,7 +977,18 @@ pub fn db_getinfo(state: &mut LuaState) -> LuaResult<u32> {
             // Use getfuncname to resolve the name from the calling instruction.
             let (name, namewhat) = if let Some(ci) = ci_idx {
                 if ci > 0 {
-                    debug_info::getfuncname(state, ci, &state.gc.string_arena).map_or_else(
+                    let strings = &state.gc.string_arena;
+                    let found = match co_ref.and_then(|r| state.gc.threads.get(r)) {
+                        Some(t) => debug_info::getfuncname_raw(
+                            &t.call_stack,
+                            &t.stack,
+                            &state.gc,
+                            ci,
+                            strings,
+                        ),
+                        None => debug_info::getfuncname(state, ci, strings),
+                    };
+                    found.map_or_else(
                         || (info.name.clone(), String::new()),
                         |(kind, n)| (n, kind.to_string()),
                     )
@@ -1151,15 +1170,7 @@ pub fn db_getlocal(state: &mut LuaState) -> LuaResult<u32> {
     let local_idx = check_number(state, arg_offset + 1)? as usize;
 
     // Determine which thread to inspect.
-    let co_ref = if arg_offset == 1 {
-        if let Val::Thread(r) = arg(state, 0) {
-            Some(r)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let co_ref = inspected_coroutine(state);
 
     // Resolve level against the appropriate thread's CI stack.
     let resolved = if let Some(cr) = co_ref {
@@ -1281,15 +1292,7 @@ pub fn db_setlocal(state: &mut LuaState) -> LuaResult<u32> {
     let new_val = arg(state, arg_offset + 2);
 
     // Determine which thread to inspect.
-    let co_ref = if arg_offset == 1 {
-        if let Val::Thread(r) = arg(state, 0) {
-            Some(r)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let co_ref = inspected_coroutine(state);
 
     let resolved = if let Some(cr) = co_ref {
         if let Some(thread) = state.gc.threads.get(cr) {
@@ -1633,7 +1636,7 @@ pub fn db_traceback(state: &mut LuaState) -> LuaResult<u32> {
             _ => 1,
         }
     } else {
-        usize::from(arg_offset == 0)
+        usize::from(inspected_coroutine(state).is_none())
     };
 
     // Message argument (arg_offset + 0).
@@ -1666,26 +1669,16 @@ pub fn db_traceback(state: &mut LuaState) -> LuaResult<u32> {
 
     let msg_str = msg.as_deref().unwrap_or("");
 
-    let result = if arg_offset == 1 {
-        // Thread argument: generate traceback from the coroutine's state.
-        if let Val::Thread(co_ref) = arg(state, 0) {
-            if let Some(thread) = state.gc.threads.get(co_ref) {
-                generate_traceback_raw(
-                    &thread.stack,
-                    &thread.call_stack,
-                    thread.ci,
-                    &state.gc,
-                    msg_str,
-                    start_level,
-                )
-            } else {
-                generate_traceback(state, msg_str, start_level)
-            }
-        } else {
-            generate_traceback(state, msg_str, start_level)
-        }
-    } else {
-        generate_traceback(state, msg_str, start_level)
+    let result = match inspected_coroutine(state).and_then(|r| state.gc.threads.get(r)) {
+        Some(thread) => generate_traceback_raw(
+            &thread.stack,
+            &thread.call_stack,
+            thread.ci,
+            &state.gc,
+            msg_str,
+            start_level,
+        ),
+        None => generate_traceback(state, msg_str, start_level),
     };
 
     let result_ref = state.gc.intern_string(result.as_bytes());
