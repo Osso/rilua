@@ -691,7 +691,11 @@ pub fn db_getfenv(state: &mut LuaState) -> LuaResult<u32> {
                 state.gc.threads.get(r).map(|t| t.global)
             }
         }
-        _ => Some(state.global),
+        // As `lua_getfenv`: only these three types have an environment.
+        _ => {
+            state.push(Val::Nil);
+            return Ok(1);
+        }
     };
     state.push(Val::Table(env.unwrap_or(state.global)));
     Ok(1)

@@ -3317,6 +3317,15 @@ fn debug_getfenv_returns_env() {
 }
 
 #[test]
+fn debug_getfenv_has_no_environment_for_other_types() {
+    let (stdout, _, code) = run_rilua(
+        "print(debug.getfenv({}), debug.getfenv('a'), debug.getfenv(1), debug.getfenv(nil))",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "nil\tnil\tnil\tnil\n");
+}
+
+#[test]
 fn debug_setfenv_changes_env() {
     let (stdout, _, code) = run_rilua(
         "local function f() return x end \
