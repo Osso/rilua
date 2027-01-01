@@ -2,15 +2,18 @@
 //!
 //! This is not a general secret-value VM: wrappers cannot participate in Lua
 //! arithmetic. Secret booleans support guarded control-flow and comparisons;
-//! secret numbers support guarded ordering. Other wrapped payloads remain opaque.
+//! secret numbers support guarded ordering. Concatenation takes secret strings and
+//! numbers from every caller and gives a secret string, as the API notes of patch
+//! 12.0.0 say. Other wrapped payloads remain opaque.
 //! The private payload is GC-traced and never stored in fenv.
 //! Access-boundary callers must invoke `check_table_access` before reading or
 //! mutating a table. Low-level arena/table operations remain trusted host APIs.
 
 use crate::api::{LuaApiMut, stack_taint_origin, state_is_secure};
+use crate::vm::execute::{is_string_or_number, val_to_string_bytes};
 use crate::vm::gc::arena::GcRef;
 use crate::vm::proto::Proto;
-use crate::vm::state::LuaState;
+use crate::vm::state::{Gc, LuaState};
 use crate::vm::table::Table;
 use crate::vm::value::Userdata;
 use crate::{Lua, LuaResult, Val, runtime_error};
@@ -360,11 +363,29 @@ pub(crate) struct OperandSite<'a> {
     pub(crate) reg: Option<usize>,
 }
 
-fn secret_payload(state: &LuaState, value: Val) -> Option<Val> {
+fn secret_payload(gc: &Gc, value: Val) -> Option<Val> {
     let Val::Userdata(reference) = value else {
         return None;
     };
-    state.gc.userdata.get(reference)?.secret_value()
+    gc.userdata.get(reference)?.secret_value()
+}
+
+/// The string or number in a secret, for operations that keep the result secret.
+pub(crate) fn secret_text_payload(gc: &Gc, value: Val) -> Option<Val> {
+    secret_payload(gc, value).filter(|payload| matches!(payload, Val::Str(_) | Val::Num(_)))
+}
+
+/// Append the text of a string or number, plain or secret, using trusted Rust host code.
+/// Gives false for other values and appends nothing.
+///
+/// Permitted even for tainted or access-revoked callers. The host must wrap the
+/// complete text with `wrap_secret` when `is_secret_value` holds for one operand.
+pub fn append_host_text(state: &LuaState, value: Val, text: &mut Vec<u8>) -> bool {
+    let accepted = is_string_or_number(value, &state.gc);
+    if accepted {
+        val_to_string_bytes(value, &state.gc, text);
+    }
+    accepted
 }
 
 /// Raise the native secret-value violation for `value` (S9 §12). The named
@@ -375,7 +396,7 @@ pub(crate) fn secret_violation(
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> crate::LuaError {
-    let type_name = secret_payload(state, value).map_or("userdata", Val::type_name);
+    let type_name = secret_payload(&state.gc, value).map_or("userdata", Val::type_name);
     let name = site.and_then(|site| {
         crate::vm::debug_info::getobjname(
             site.proto,
@@ -410,7 +431,7 @@ fn unwrap_secret_operand(
     op: &str,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Val> {
-    let Some(payload) = secret_payload(state, value) else {
+    let Some(payload) = secret_payload(&state.gc, value) else {
         return Ok(value);
     };
     if !can_access_secrets(state) {
@@ -427,7 +448,7 @@ fn checked_secret_bool(
     op: &str,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Option<bool>> {
-    let Some(Val::Bool(_)) = secret_payload(state, value) else {
+    let Some(Val::Bool(_)) = secret_payload(&state.gc, value) else {
         return Ok(None);
     };
     let Val::Bool(value) = unwrap_secret_operand(state, value, op, site)? else {
@@ -509,7 +530,7 @@ fn checked_secret_nil(
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<bool> {
-    if !matches!(secret_payload(state, value), Some(Val::Nil)) {
+    if !matches!(secret_payload(&state.gc, value), Some(Val::Nil)) {
         return Ok(false);
     }
     Ok(unwrap_secret_operand(state, value, COMPARE, site)?.is_nil())
@@ -536,7 +557,7 @@ fn checked_secret_table_read_userdata(
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Val> {
-    if !matches!(secret_payload(state, value), Some(Val::Table(_))) {
+    if !matches!(secret_payload(&state.gc, value), Some(Val::Table(_))) {
         return Ok(value);
     }
     unwrap_secret_operand(state, value, INDEX, site)
@@ -563,7 +584,7 @@ fn checked_order_operand_userdata(
     value: Val,
     site: Option<OperandSite<'_>>,
 ) -> LuaResult<Val> {
-    match secret_payload(state, value) {
+    match secret_payload(&state.gc, value) {
         Some(Val::Bool(_) | Val::Num(_)) => unwrap_secret_operand(state, value, COMPARE, site),
         _ => Ok(value),
     }
@@ -572,7 +593,7 @@ fn checked_order_operand_userdata(
 /// Unwrap to the original value for trusted host APIs, preserving table and
 /// ordinary-key identity.
 pub fn unwrap_secret(state: &LuaState, value: Val) -> LuaResult<Val> {
-    let Some(payload) = secret_payload(state, value) else {
+    let Some(payload) = secret_payload(&state.gc, value) else {
         return Ok(value);
     };
     if !can_access_secrets(state) {

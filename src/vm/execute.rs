@@ -19,7 +19,8 @@ use self::runtime_ops::{
     val_less_than, vm_concat, vm_gettable, vm_settable,
 };
 pub(crate) use self::runtime_ops::{
-    get_where, l_strcmp, propagate_caller_slot_taint, settle_slot_taint,
+    get_where, is_string_or_number, join_string_run, l_strcmp, propagate_caller_slot_taint,
+    settle_slot_taint, val_to_string_bytes,
 };
 use super::callinfo::{CallInfo, LUA_MULTRET};
 use super::closure::{Closure, LuaClosure, Upvalue};

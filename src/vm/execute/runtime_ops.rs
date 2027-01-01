@@ -3,7 +3,7 @@
 use crate::error::LuaResult;
 use crate::table_security::{
     BOOLEAN_TEST, INDEXED_ASSIGNMENT, OperandSite, TableAccess, checked_order_operand,
-    checked_truthiness, is_secret_value, secret_violation,
+    checked_truthiness, is_secret_value, secret_text_payload, secret_violation, wrap_secret,
 };
 use crate::vm::value::{append_lua_number_bytes, lua_number_string_len};
 
@@ -282,13 +282,31 @@ fn concat_string_run(
     pc: usize,
 ) -> LuaResult<()> {
     let total_len = concat_run_length(state, top, run_len, proto, pc)?;
-    let mut buffer = Vec::with_capacity(total_len);
-    for i in (0..run_len).rev() {
-        let value = state.stack_get(top - 1 - i);
+    join_string_run(state, top, run_len, Vec::with_capacity(total_len))
+}
+
+/// Join the `run_len` strings and numbers below `top` into the first slot of
+/// the run. One secret operand makes the whole text secret.
+pub(crate) fn join_string_run(
+    state: &mut LuaState,
+    top: usize,
+    run_len: usize,
+    mut buffer: Vec<u8>,
+) -> LuaResult<()> {
+    let first = top - run_len;
+    let mut secret = false;
+    for slot in first..top {
+        let value = state.stack_get(slot);
+        secret |= matches!(value, Val::Userdata(_));
         val_to_string_bytes(value, &state.gc, &mut buffer);
     }
-    let string_ref = state.gc.intern_string(&buffer);
-    state.stack_set(top - run_len, Val::Str(string_ref));
+    let text = Val::Str(state.gc.intern_string(&buffer));
+    let text = if secret {
+        wrap_secret(state, text)?
+    } else {
+        text
+    };
+    state.stack_set(first, text);
     Ok(())
 }
 
@@ -310,13 +328,13 @@ fn concat_run_length(
     Ok(total_len)
 }
 
-fn is_string_or_number(val: Val, gc: &Gc) -> bool {
-    matches!(val, Val::Num(_)) || {
-        if let Val::Str(r) = val {
-            gc.string_arena.get(r).is_some()
-        } else {
-            false
-        }
+/// Whether `..` takes the value: a string or number, plain or secret.
+pub(crate) fn is_string_or_number(val: Val, gc: &Gc) -> bool {
+    match val {
+        Val::Num(_) => true,
+        Val::Str(r) => gc.string_arena.get(r).is_some(),
+        Val::Userdata(_) => secret_text_payload(gc, val).is_some(),
+        _ => false,
     }
 }
 
@@ -324,11 +342,13 @@ fn val_string_len(val: Val, gc: &Gc) -> usize {
     match val {
         Val::Str(r) => gc.string_arena.get(r).map_or(0, |s| s.data().len()),
         Val::Num(n) => lua_number_string_len(n),
+        Val::Userdata(_) => secret_text_payload(gc, val).map_or(0, |text| val_string_len(text, gc)),
         _ => 0,
     }
 }
 
-fn val_to_string_bytes(val: Val, gc: &Gc, buffer: &mut Vec<u8>) {
+/// Append the text of an operand that `is_string_or_number` accepts.
+pub(crate) fn val_to_string_bytes(val: Val, gc: &Gc, buffer: &mut Vec<u8>) {
     match val {
         Val::Str(r) => {
             if let Some(s) = gc.string_arena.get(r) {
@@ -336,6 +356,11 @@ fn val_to_string_bytes(val: Val, gc: &Gc, buffer: &mut Vec<u8>) {
             }
         }
         Val::Num(n) => append_lua_number_bytes(buffer, n),
+        Val::Userdata(_) => {
+            if let Some(text) = secret_text_payload(gc, val) {
+                val_to_string_bytes(text, gc, buffer);
+            }
+        }
         _ => {}
     }
 }

@@ -331,8 +331,8 @@ fn secret_operation_words_follow_native_vocabulary() -> LuaResult<()> {
                 "attempt to perform indexed assignment on local 'x' (a secret table value, while execution tainted by 'ProbeAddon')"},
             {function() local x = SecretNumber; return x + 1 end,
                 "attempt to perform arithmetic on local 'x' (a secret number value, while execution tainted by 'ProbeAddon')"},
-            {function() return SecretNumber .. '' end,
-                "attempt to concatenate global 'SecretNumber' (a secret number value, while execution tainted by 'ProbeAddon')"},
+            {function() local x = SecretBool; return x .. '' end,
+                "attempt to concatenate local 'x' (a secret boolean value, while execution tainted by 'ProbeAddon')"},
             {function() return assert(SecretBool) end,
                 "attempt to perform boolean test on a secret boolean value (execution tainted by 'ProbeAddon')"},
         }
@@ -342,4 +342,53 @@ fn secret_operation_words_follow_native_vocabulary() -> LuaResult<()> {
             assert(not ok and err:gsub('^.-:%d+: ', '') == case[2], index .. ': ' .. tostring(err))
         end
     "#)
+}
+
+/// Patch 12.0.0 API notes: tainted code may concatenate numbers and strings; the text is secret.
+#[test]
+fn concatenation_of_secret_text_gives_a_secret() -> LuaResult<()> {
+    let mut lua = host_number_inspector_lua()?;
+    lua.exec(
+        r#"
+        local number, name = secretwrap(42), secretwrap('Ann')
+        local function addon()
+            return 'HP ' .. number, name .. '!', 'a' .. 1 .. name .. 'b' .. number .. 2, number .. name
+        end
+        local expected = { 'HP 42', 'Ann!', 'a1Annb422', '42Ann' }
+        local function check(...)
+            assert(select('#', ...) == #expected)
+            for index, text in ipairs(expected) do
+                local value = select(index, ...)
+                assert(issecretvalue(value), 'not secret: ' .. text)
+                assert(secretunwrap(value) == text, text)
+            end
+        end
+        check(addon())
+        debug.setobjecttaint(addon, 'ProbeAddon')
+        check(securecallfunction(addon))
+        assert(not issecretvalue('a' .. 1))
+        local ok, message = pcall(function() return number .. nil end)
+        assert(not ok and message:find('attempt to concatenate a nil value', 1, true), message)
+    "#,
+    )
+}
+
+#[test]
+fn host_concatenation_keeps_secrets() -> LuaResult<()> {
+    let mut state = LuaState::new();
+    let text = Val::Str(state.gc.intern_string(b"HP "));
+    let secret = wrap_host_secret_number(&mut state, 42.0);
+    state.push(text);
+    state.push(secret);
+    state.api_concat(2)?;
+    let joined = state.stack_get(state.top - 1);
+    assert_eq!(
+        secret_payload_kind(&state, joined),
+        Some(SecretPayloadKind::String)
+    );
+    let mut bytes = Vec::new();
+    assert!(append_host_text(&state, joined, &mut bytes));
+    assert!(!append_host_text(&state, Val::Nil, &mut bytes));
+    assert_eq!(bytes, b"HP 42");
+    Ok(())
 }
