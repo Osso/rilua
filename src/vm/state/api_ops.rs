@@ -5,7 +5,7 @@ use crate::table_security::{
     BOOLEAN_TEST, checked_order_operand, checked_secret_equality, checked_secret_table_read,
     checked_truthiness,
 };
-use crate::vm::value::append_lua_number_bytes;
+use crate::vm::execute::{is_string_or_number, join_string_run};
 
 use super::{GettableOrigin, LuaState, Table, Val};
 use crate::vm::gc::arena::GcRef;
@@ -216,12 +216,12 @@ impl LuaState {
         }
 
         let run_len = self.count_concat_run(top, total);
-        self.concat_string_run(top, run_len);
+        join_string_run(self, top, run_len, Vec::new())?;
         Ok(total - (run_len - 1))
     }
 
     fn needs_concat_metamethod(&self, lhs: Val, rhs: Val) -> bool {
-        !self.is_string_or_number(lhs) || !self.is_string_or_number(rhs)
+        !is_string_or_number(lhs, &self.gc) || !is_string_or_number(rhs, &self.gc)
     }
 
     fn concat_via_metamethod(&mut self, top: usize, lhs: Val, rhs: Val) -> LuaResult<()> {
@@ -239,20 +239,10 @@ impl LuaState {
 
     fn count_concat_run(&self, top: usize, total: usize) -> usize {
         let mut run_len = 2;
-        while run_len < total && self.is_string_or_number(self.stack_get(top - run_len - 1)) {
+        while run_len < total && is_string_or_number(self.stack_get(top - run_len - 1), &self.gc) {
             run_len += 1;
         }
         run_len
-    }
-
-    fn concat_string_run(&mut self, top: usize, run_len: usize) {
-        let mut buffer = Vec::new();
-        for i in (0..run_len).rev() {
-            let value = self.stack_get(top - 1 - i);
-            self.val_to_string_bytes(value, &mut buffer);
-        }
-        let string_ref = self.gc.intern_string(&buffer);
-        self.stack_set(top - run_len, Val::Str(string_ref));
     }
 
     fn raw_set_api_table(
@@ -304,25 +294,6 @@ impl LuaState {
         self.call_function(call_base, 0)?;
         self.top = saved_top;
         Ok(())
-    }
-
-    /// Check if a value is a string or number (coercible for concatenation).
-    fn is_string_or_number(&self, val: Val) -> bool {
-        matches!(val, Val::Num(_))
-            || matches!(val, Val::Str(r) if self.gc.string_arena.get(r).is_some())
-    }
-
-    /// Append the string representation of a value to a buffer.
-    fn val_to_string_bytes(&self, val: Val, buffer: &mut Vec<u8>) {
-        match val {
-            Val::Str(r) => {
-                if let Some(s) = self.gc.string_arena.get(r) {
-                    buffer.extend_from_slice(s.data());
-                }
-            }
-            Val::Num(n) => append_lua_number_bytes(buffer, n),
-            _ => {}
-        }
     }
 
     /// Generate a comparison error (no proto/pc context).
@@ -413,7 +384,7 @@ fn index_error(value: Val) -> LuaError {
 }
 
 fn concat_error(lhs: Val, rhs: Val, state: &LuaState) -> LuaError {
-    let type_name = if state.is_string_or_number(lhs) {
+    let type_name = if is_string_or_number(lhs, &state.gc) {
         rhs.type_name()
     } else {
         lhs.type_name()

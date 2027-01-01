@@ -105,7 +105,7 @@ fn host_secret_number_and_string_preserve_taint_and_payload_guards() {
         assert(not pcall(getfenv, text))
         assert(text ~= '1.5%')
         assert(not string.find(tostring(text), '1.5%', 1, true))
-        assert(not pcall(function() return text .. '' end))
+        assert(issecretvalue(text .. '') and secretunwrap(text .. '') == '1.5%')
         assert(not pcall(string.len, text))
         collectgarbage('collect')
         collectgarbage('collect')
