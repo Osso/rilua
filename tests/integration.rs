@@ -542,6 +542,16 @@ fn next_empty_table() {
 }
 
 #[test]
+fn next_gives_the_key_zero_first_after_a_rehash() {
+    // None of these names has its main position in the first of the 8 nodes.
+    let (stdout, _, code) = run_rilua(
+        "local t = {[0] = true} for _, name in ipairs({'OnEnter', 'OnLeave', 'OnClick', 'OnEvent', 'OnLoad', 'b', 'c'}) do t[name] = 1 end print(next(t))",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stdout.trim(), "0\ttrue");
+}
+
+#[test]
 fn next_visits_table_inserted_sequence_in_index_order() {
     let code_str = r#"
 local t = {}

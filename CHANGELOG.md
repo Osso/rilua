@@ -10,6 +10,7 @@ and this project adheres to
 
 ### Changed
 
+- Number keys of a table have the hash of the WoW client: the sum of the two halves of the value, and 0 for both zeros. `pairs` and `next` visit number keys of the hash part in that order, and the key 0 first.
 - A vararg function has no implicit `arg` local or table any more, as in WoW, which builds Lua without `LUA_COMPAT_VARARG`. `arg` is an ordinary name there. The `vararg.lua` file of the PUC-Rio suite expects the option.
 
 ### Added

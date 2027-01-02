@@ -56,11 +56,12 @@ impl Node {
 // Hash helpers
 // ---------------------------------------------------------------------------
 
-/// Compute the PUC-Rio number hash: reinterpret `(n + 1.0)` bits as
-/// two u32s and sum them. The `+1.0` normalizes `-0.0` to `+1.0`,
-/// ensuring `-0.0` and `+0.0` hash identically.
+/// Compute the number hash of the WoW client: the sum of the two 32-bit halves of the value.
+/// Both zeros have the hash 0, so the key 0 belongs in the first node and `next` gives it first.
 fn hash_number(n: f64) -> u32 {
-    let n = n + 1.0;
+    if n == 0.0 {
+        return 0;
+    }
     let bits = n.to_bits();
     let lo = bits as u32;
     let hi = (bits >> 32) as u32;
@@ -1482,9 +1483,16 @@ mod tests {
     }
 
     #[test]
-    fn hash_number_negative_zero_equals_positive_zero() {
-        // The +1.0 normalization makes -0.0 and +0.0 hash identically.
-        assert_eq!(hash_number(-0.0), hash_number(0.0));
+    fn both_zeros_have_the_first_node() {
+        assert_eq!(hash_number(0.0), 0);
+        assert_eq!(hash_number(-0.0), 0);
+    }
+
+    #[test]
+    fn number_hash_adds_the_halves_of_the_value() {
+        // 1.5 is 0x3FF8_0000_0000_0000, 0.1 is 0x3FB9_9999_9999_999A.
+        assert_eq!(hash_number(1.5), 0x3FF8_0000);
+        assert_eq!(hash_number(0.1), 0xD953_3333);
     }
 
     // -- Table construction --
