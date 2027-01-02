@@ -847,7 +847,7 @@ impl Hasher for MixHasher {
 
     #[inline]
     fn write_usize(&mut self, n: usize) {
-        self.0 = n as u64;
+        self.0 = self.0.rotate_left(32) ^ n as u64;
     }
 
     #[inline]
@@ -856,10 +856,11 @@ impl Hasher for MixHasher {
     }
 }
 
-/// Pointer-keyed cache mapping a `&'static [u8]` address to its interned
-/// `GcRef<LuaString>`. Entries are GC roots: they are marked during the
+/// Cache mapping the address and the length of a `&'static [u8]` to its interned
+/// `GcRef<LuaString>`. A slice and its own prefix have the same address. Entries are GC roots: they are marked during the
 /// mark phase and never swept.
-pub type StaticInternCache = HashMap<usize, GcRef<LuaString>, BuildHasherDefault<MixHasher>>;
+pub type StaticInternCache =
+    HashMap<(usize, usize), GcRef<LuaString>, BuildHasherDefault<MixHasher>>;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -1484,14 +1485,14 @@ mod tests {
         let mut cache = StaticInternCache::default();
 
         const KEY: &[u8] = b"static_literal";
-        let key_ptr = KEY.as_ptr() as usize;
+        let key = (KEY.as_ptr() as usize, KEY.len());
 
         // First insert — simulate what intern_string_static does.
         let r = table.intern(KEY, &mut arena, Color::White0);
-        cache.insert(key_ptr, r);
+        cache.insert(key, r);
 
         // Second lookup hits cache.
-        assert_eq!(cache.get(&key_ptr).copied(), Some(r));
+        assert_eq!(cache.get(&key).copied(), Some(r));
     }
 
     #[test]

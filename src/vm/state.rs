@@ -329,7 +329,7 @@ impl Gc {
         r
     }
 
-    /// Interns a `&'static [u8]`, caching by pointer identity.
+    /// Interns a `&'static [u8]`, caching by address and length.
     ///
     /// Fast path: a pointer-keyed `HashMap` lookup skips `lua_hash`,
     /// bucket traversal, and byte comparison entirely. On a miss, falls
@@ -343,7 +343,7 @@ impl Gc {
     /// `mark_gc_roots`). Intended for frequently-used string literals
     /// (e.g. script handler names, anchor points, metamethod keys).
     pub fn intern_string_static(&mut self, data: &'static [u8]) -> GcRef<LuaString> {
-        let key = data.as_ptr() as usize;
+        let key = (data.as_ptr() as usize, data.len());
         if let Some(&r) = self.static_intern_cache.get(&key) {
             return r;
         }
@@ -1843,6 +1843,17 @@ mod tests {
             cached_ref, replayed_ref,
             "plain intern must dedup to the same ref as the cached static ref",
         );
+    }
+
+    #[test]
+    fn intern_string_static_separates_a_name_from_its_own_prefix() {
+        const NAME: &[u8] = b"C_Login.GetState";
+        let mut state = LuaState::new();
+        let name = state.gc.intern_string_static(NAME);
+        let prefix = state.gc.intern_string_static(&NAME[..7]);
+        assert_ne!(name, prefix);
+        assert_eq!(prefix, state.gc.intern_string(b"C_Login"));
+        assert_eq!(name, state.gc.intern_string_static(NAME));
     }
 
     #[test]
