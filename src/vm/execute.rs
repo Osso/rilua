@@ -1402,8 +1402,8 @@ pub fn execute(state: &mut LuaState) -> LuaResult<()> {
     result
 }
 
-/// `execute` for callers in the VM that have counted this level already.
-fn execute_counted(state: &mut LuaState) -> LuaResult<()> {
+/// `execute` for callers that have counted this level already.
+pub(crate) fn execute_counted(state: &mut LuaState) -> LuaResult<()> {
     if state.has_execution_watchdog() {
         execute_inner::<true>(state)
     } else {

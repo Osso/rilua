@@ -67,6 +67,57 @@ fn recurse_through_a_host_call() -> LuaResult<()> {
 }
 
 #[test]
+fn nested_resumes_share_the_limit_of_calls() {
+    std::thread::Builder::new()
+        .stack_size(RECURSION_STACK_BYTES)
+        .spawn(|| nest_resumes().unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn nest_resumes() -> LuaResult<()> {
+    let mut lua = lua_with_host()?;
+    lua.exec(
+        r#"
+        local deepest, refusal = 0
+        local function nest()
+            deepest = deepest + 1
+            local ok, message = coroutine.resume(coroutine.create(nest))
+            if not ok then refusal = message end
+        end
+        nest()
+        assert(refusal == "C stack overflow", refusal)
+        -- The chunk holds the first level, and each resume holds one more.
+        assert(deepest == 200, deepest)
+
+        local function wrapped() coroutine.wrap(wrapped)() end
+        local ok, message = pcall(wrapped)
+        assert(not ok and string.find(message, "C stack overflow", 1, true), message)
+    "#,
+    )?;
+    assert_eq!(lua.state_mut().call_depth, 0);
+    Ok(())
+}
+
+#[test]
+fn a_resume_has_the_level_of_its_caller() -> LuaResult<()> {
+    let mut lua = lua_with_host()?;
+    lua.exec(
+        r"
+        local function levels()
+            while true do coroutine.yield(call_depth()) end
+        end
+        local next_level = coroutine.wrap(levels)
+        assert(next_level() == 2)
+        assert(select(2, pcall(next_level)) == 3)
+        assert(next_level() == 2)
+        assert(call_depth() == 1)
+    ",
+    )
+}
+
+#[test]
 fn each_host_call_is_one_level() -> LuaResult<()> {
     let mut lua = lua_with_host()?;
     lua.exec(

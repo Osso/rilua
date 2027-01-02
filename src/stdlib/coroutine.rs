@@ -26,7 +26,7 @@ use crate::vm::callinfo::LUA_MULTRET;
 use crate::vm::closure::{Closure, RustClosure, Upvalue};
 use crate::vm::execute::{self, CallResult};
 use crate::vm::gc::arena::GcRef;
-use crate::vm::state::{LuaState, LuaThread, ThreadStatus};
+use crate::vm::state::{LuaState, LuaThread, MAXCCALLS, ThreadStatus};
 use crate::vm::value::Val;
 
 // ---------------------------------------------------------------------------
@@ -219,6 +219,14 @@ pub(crate) fn auxresume(
         }
     }
 
+    // `lua_resume`: a resume is one level of calls, and the limit is common to
+    // all threads, because nested resumes share the native stack.
+    let resumer_depth = state.call_depth;
+    if resumer_depth >= MAXCCALLS {
+        let r = state.gc.intern_string_static(b"C stack overflow");
+        return Err(Val::Str(r));
+    }
+
     // Close ALL open upvalues from the current (resumer) thread before the
     // stack swap. Any open upvalue pointing into this thread's stack would
     // read from the wrong data after the coroutine's stack is loaded.
@@ -244,6 +252,7 @@ pub(crate) fn auxresume(
 
     // Load the coroutine's state into LuaState.
     state.load_thread_by_ref(co_ref, ThreadStatus::Running);
+    state.call_depth = resumer_depth + 1;
 
     // Track which thread is active.
     state.current_thread = Some(co_ref);
@@ -278,7 +287,7 @@ pub(crate) fn auxresume(
         let func_idx = 0;
         (|| -> LuaResult<()> {
             match state.precall(func_idx, LUA_MULTRET)? {
-                CallResult::Lua => execute::execute(state),
+                CallResult::Lua => execute::execute_counted(state),
                 CallResult::Rust => Ok(()),
             }
         })()
@@ -295,7 +304,7 @@ pub(crate) fn auxresume(
 
         (|| -> LuaResult<()> {
             while state.ci > 0 {
-                execute::execute(state)?;
+                execute::execute_counted(state)?;
             }
             Ok(())
         })()
@@ -327,7 +336,7 @@ pub(crate) fn auxresume(
                 state.top = state.call_stack[state.ci].top;
             }
             while state.ci > 0 {
-                execute::execute(state)?;
+                execute::execute_counted(state)?;
             }
             Ok(())
         })()
