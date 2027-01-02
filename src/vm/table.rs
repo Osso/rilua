@@ -57,7 +57,8 @@ impl Node {
 // ---------------------------------------------------------------------------
 
 /// Compute the number hash of the WoW client: the sum of the two 32-bit halves of the value.
-/// Both zeros have the hash 0, so the key 0 belongs in the first node and `next` gives it first.
+/// Both zeros have the hash 0, so the main position of the key 0 is the first node.
+/// A rehash can give that node to another key with the same main position, as in PUC-Rio Lua.
 fn hash_number(n: f64) -> u32 {
     if n == 0.0 {
         return 0;
